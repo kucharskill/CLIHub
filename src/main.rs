@@ -1,3 +1,4 @@
+mod log;
 mod metadata;
 mod probe;
 mod update;
@@ -43,6 +44,8 @@ struct Skill {
 
 #[derive(Deserialize)]
 struct Catalog {
+    #[serde(default)]
+    logging: bool,
     #[serde(default)]
     skill: Skill,
     #[serde(rename = "updatePath", default)]
@@ -188,34 +191,49 @@ fn run() -> Result<i32> {
             registry.refresh(target, true, false)?;
         }
     }
-    let path = &registry.path;
     let (cache, date, list, md, saved) = registry.render();
-    match name {
-        "" | "--refresh" => {
-            saved?;
-            println!(
-                "chub {VERSION}\n{INTRO}\n\
-                 Prefix native commands with chub: chub NAME [ARGS...] (example: chub node --version)\n\
-                 Skill updated (UTC): {date}\n{list}\
-                 Keep your installed skill up to date. When the timestamp changes, copy this file: {}\n\
-                 To read or save the skill without accessing that path, run chub --skill",
-                path.display()
-            );
-        }
-        "--skill" => print!("{md}"),
-        "--skill-path" => {
-            saved?;
-            println!("{}", path.display());
-        }
-        _ => {
-            let t = data
-                .tools
-                .get(name)
-                .ok_or_else(|| format!("Unknown command {name}. Run chub to list commands."))?;
-            return registry.invoke(cache, name, t, args.collect());
-        }
+    let builtin = matches!(name, "" | "--refresh" | "--skill" | "--skill-path");
+    if !builtin && let Some(t) = data.tools.get(name) {
+        return registry.invoke(cache, name, t, args.collect());
     }
-    Ok(0)
+    let trace = if data.logging {
+        log::Log::start(
+            true,
+            "_chub",
+            Command::new(&exe).args(env::args_os().skip(1)),
+            if builtin { "catalog" } else { "unknown" },
+            false,
+        )
+    } else {
+        None
+    };
+    let path = &registry.path;
+    let result = (|| -> Result<i32> {
+        match name {
+            "" | "--refresh" => {
+                saved?;
+                println!(
+                    "chub {VERSION}\n{INTRO}\n\
+                     Prefix native commands with chub: chub NAME [ARGS...] (example: chub node --version)\n\
+                     Skill updated (UTC): {date}\n{list}\
+                     Keep your installed skill up to date. When the timestamp changes, copy this file: {}\n\
+                     To read or save the skill without accessing that path, run chub --skill",
+                    path.display()
+                );
+            }
+            "--skill" => print!("{md}"),
+            "--skill-path" => {
+                saved?;
+                println!("{}", path.display());
+            }
+            _ => return Err(format!("Unknown command {name}. Run chub to list commands.").into()),
+        }
+        Ok(0)
+    })();
+    if let Some(trace) = trace {
+        trace.finish(&result, false)
+    }
+    result
 }
 
 fn main() {

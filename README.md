@@ -48,6 +48,16 @@ The first ordinary use of a configured tool starts a background check. Its next 
 
 Running the exact configured arguments updates the cache from that invocation. Run `chub --refresh` to check all configured tools immediately, including help. Each automatic probe has 15 seconds and a capture limit of 64 KiB per stream. A failed version check displays `unknown`. Check the per-installation cache under `%TEMP%\chub\<hash>\cache.json` for the last attempt and error.
 
+## Local diagnostics
+
+Set `"logging": true` at the top level of `chub.json` to record calls. Logging is off by default. On Windows, look in `%TEMP%\chub\logs\<command>\<PID>_<YYYYMMDDHHMMSS>.jsonl` (UTC). A suffix distinguishes calls made by the same process in the same second. Catalog requests and unknown commands use `_chub`.
+
+The start event records process IDs, working directory, executable, arguments and incoming environment differences. Only variables added or changed relative to the Windows user environment without inheritance are included. The comparison precedes registry overrides. If Windows cannot provide a baseline, `env` is null. The exit event includes the exit code or error and elapsed milliseconds. An interrupted launcher may leave a log without an exit event. Automatic version and help checks use `version_probe` and `help_probe`.
+
+For redirected commands, the launcher forwards the streams and records up to 256 KiB of text per stream. It stops recording content when it detects binary data and continues counting bytes. Interactive calls and catalog requests record metadata only. If the log cannot be created, the command still runs.
+
+Logs can contain sensitive information. The launcher masks common credential fields and patterns, but cannot recognize every secret. Use a private temporary directory, disable logging before handling confidential input and remove old logs regularly. CLI Hub does not upload logs or schedule cleanup.
+
 ## Updates
 
 Run the installer again to reinstall or upgrade without replacing your registry. It adds the installation directory to your user PATH. Use a new terminal if an existing shell cannot find chub.

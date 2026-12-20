@@ -71,6 +71,8 @@ try {
     Assert-Check ($LASTEXITCODE -eq 0) 'Updated executable'
     node "$PSScriptRoot/metadata.cjs"
     Assert-Check ($LASTEXITCODE -eq 0) 'Metadata tests'
+    node "$PSScriptRoot/logging.cjs"
+    Assert-Check ($LASTEXITCODE -eq 0) 'Logging tests'
     'Smoke tests passed'
 } finally {
     Remove-Item Env:CHUB_TEST_EXE -ErrorAction SilentlyContinue

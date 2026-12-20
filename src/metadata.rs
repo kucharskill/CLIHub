@@ -257,12 +257,20 @@ impl<'a> Registry<'a> {
         }
         let original = entry.clone();
         if !help_only && let Some(v) = &t.version {
-            entry.record(t, true, &probe::run(t, &v.args, false));
+            entry.record(
+                t,
+                true,
+                &probe::run(self.data.logging, name, t, &v.args, "version_probe"),
+            );
         }
         if let Some(args) = &t.help
             && (force || t.version.is_none() || entry.help_due())
         {
-            entry.record(t, false, &probe::run(t, args, false));
+            entry.record(
+                t,
+                false,
+                &probe::run(self.data.logging, name, t, args, "help_probe"),
+            );
         }
         // A live invocation that finished during a probe takes precedence.
         self.store(name, |current| {
@@ -286,7 +294,13 @@ impl<'a> Registry<'a> {
             |a: &&Vec<String>| !a.is_empty() && args.iter().eq(a.iter().map(std::ffi::OsStr::new));
         let v = version.filter(matches);
         if let Some(exact) = v.or_else(|| t.help.as_ref().filter(matches)) {
-            let output = probe::run(t, exact, true);
+            let output = probe::run(
+                self.data.logging,
+                name,
+                t,
+                exact,
+                if v.is_some() { "version" } else { "help" },
+            );
             let pending = self.store(name, |e| e.record(t, v.is_some(), &output));
             if v.is_some() && matches!(pending, Ok(true)) {
                 self.start(name, true);
@@ -296,7 +310,7 @@ impl<'a> Registry<'a> {
         if (version.is_some() || t.help.is_some()) && entry.due(t) {
             self.start(name, false);
         }
-        Ok(super::command(t)?.args(args).status()?.code().unwrap_or(1))
+        probe::invoke(self.data.logging, name, t, &args)
     }
 }
 

@@ -1,6 +1,6 @@
-use super::{Result, Tool, command};
+use super::{Result, Tool, command, log::Log};
 use std::{
-    io::{self, Read, Write},
+    io::{self, IsTerminal, Read, Write},
     process::{Child, Stdio},
     time::{Duration, Instant},
 };
@@ -14,7 +14,13 @@ pub struct Output {
     pub stderr: Vec<u8>,
 }
 
-fn drain(mut pipe: impl Read, mut mirror: Option<impl Write>) -> io::Result<Vec<u8>> {
+fn drain(
+    mut pipe: impl Read,
+    mut mirror: Option<impl Write>,
+    log: Option<Log>,
+    index: usize,
+    save: bool,
+) -> io::Result<Vec<u8>> {
     let mut saved = Vec::new();
     let mut buf = [0; 8192];
     loop {
@@ -25,6 +31,12 @@ fn drain(mut pipe: impl Read, mut mirror: Option<impl Write>) -> io::Result<Vec<
         if let Some(out) = &mut mirror {
             out.write_all(&buf[..n])?;
             out.flush()?;
+        }
+        if let Some(log) = &log {
+            log.data(index, &buf[..n]);
+        }
+        if !save {
+            continue;
         }
         let take = n.min(LIMIT + 1 - saved.len());
         saved.extend_from_slice(&buf[..take]);
@@ -75,22 +87,96 @@ fn bounded_wait(child: &mut Child) -> io::Result<i32> {
     }
 }
 
-pub fn run(t: &Tool, args: &[String], live: bool) -> Result<Output> {
+fn piped() -> bool {
+    !io::stdin().is_terminal() && !io::stdout().is_terminal() && !io::stderr().is_terminal()
+}
+
+pub fn invoke(enabled: bool, name: &str, t: &Tool, args: &[std::ffi::OsString]) -> Result<i32> {
     let mut cmd = command(t)?;
+    cmd.args(args);
+    let capture = enabled && piped();
+    let log = Log::start(enabled, name, &cmd, "command", capture);
+    let result = if capture && log.is_some() {
+        execute(cmd, true, false, log.clone()).map(|out| out.code)
+    } else {
+        cmd.status()
+            .map(|status| status.code().unwrap_or(1))
+            .map_err(Into::into)
+    };
+    if let Some(log) = log {
+        log.finish(&result, capture)
+    }
+    result
+}
+
+pub fn run(enabled: bool, name: &str, t: &Tool, args: &[String], kind: &str) -> Result<Output> {
+    let mut cmd = command(t)?;
+    cmd.args(args);
+    let live = matches!(kind, "help" | "version");
+    let capture = !live || piped();
+    let log = Log::start(enabled, name, &cmd, kind, capture);
+    let result = execute(cmd, live, true, log.clone().filter(|_| capture));
+    if let Some(log) = log {
+        log.finish(
+            &result
+                .as_ref()
+                .map(|v| v.code)
+                .map_err(|e| e.to_string().into()),
+            capture,
+        )
+    }
+    result
+}
+
+fn execute(
+    mut cmd: std::process::Command,
+    live: bool,
+    save: bool,
+    log: Option<Log>,
+) -> Result<Output> {
     if !live {
         cmd.stdin(Stdio::null());
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
     }
-    let mut child = cmd
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    // A duplicated stdin lets the parent exit even if the caller keeps its pipe open.
+    #[cfg(windows)]
+    let input = if live && log.is_some() {
+        use std::os::windows::io::AsHandle;
+        io::stdin()
+            .as_handle()
+            .try_clone_to_owned()
+            .ok()
+            .map(std::fs::File::from)
+    } else {
+        None
+    };
+    #[cfg(not(windows))]
+    let input = (live && log.is_some()).then(io::stdin);
+    if input.is_some() {
+        cmd.stdin(Stdio::piped());
+    }
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    if let Some(trace) = &log {
+        trace.child(child.id())
+    }
+    if let (Some(mut input), Some(mut sink), Some(trace)) = (input, child.stdin.take(), log.clone())
+    {
+        std::thread::spawn(move || {
+            let mut buf = [0; 16384];
+            while let Ok(n) = input.read(&mut buf) {
+                if n == 0 || sink.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+                trace.data(0, &buf[..n]);
+            }
+        });
+    }
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
-    let out = std::thread::spawn(move || drain(stdout, live.then(io::stdout)));
-    let err = std::thread::spawn(move || drain(stderr, live.then(io::stderr)));
+    let trace = log.clone();
+    let out = std::thread::spawn(move || drain(stdout, live.then(io::stdout), trace, 1, save));
+    let err = std::thread::spawn(move || drain(stderr, live.then(io::stderr), log, 2, save));
     let code = if live {
         child.wait()?.code().unwrap_or(1)
     } else {
