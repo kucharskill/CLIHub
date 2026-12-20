@@ -103,7 +103,7 @@ impl Catalog {
         }
         let mut md = format!(
             "---\nname: '{slug}'\ndescription: {INTRO} Use chub to find and run a local utility before searching PATH or installing software.\n---\n\n# CLI Hub\n\nchub {VERSION}\nSkill updated (UTC): {date}\n\n{INTRO}\n\n\
-             Before using this copy, run `chub` without arguments. Compare its `Skill updated (UTC)` value with the one above. If they differ, replace the installed copy of this skill with the file shown under `Skill`, then read the updated instructions before continuing.\n\n\
+             Before using this copy, run `chub` without arguments. Compare its `Skill updated (UTC)` value with the one above. If they differ, update your installed copy from the listed file or the Markdown printed by `chub --skill`. Read the updated instructions before continuing.\n\n\
              Recommended addition to the global `AGENTS.md` file\n\n\
              > When looking for a system command, run `chub` without arguments to check CLI Hub first. Run a listed tool with `chub NAME [ARGS...]`.\n\n\
              Pass native arguments and check the exit code and expected output before reporting success.\n"
@@ -194,7 +194,11 @@ fn run() -> Result<i32> {
         "" | "--refresh" => {
             saved?;
             println!(
-                "chub {VERSION}\n{INTRO}\nSkill updated (UTC): {date}\n{list}Skill: {}",
+                "chub {VERSION}\n{INTRO}\n\
+                 Prefix native commands with chub: chub NAME [ARGS...] (example: chub node --version)\n\
+                 Skill updated (UTC): {date}\n{list}\
+                 Keep your installed skill up to date. When the timestamp changes, copy this file: {}\n\
+                 To read or save the skill without accessing that path, run chub --skill",
                 path.display()
             );
         }

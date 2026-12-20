@@ -20,6 +20,10 @@ try {
     $path = & $exe --skill-path
     $t = (Get-Item $path).LastWriteTimeUtc
     $md = Get-Content $path -Raw
+    Assert-Check ($list.Contains('chub NAME [ARGS...]') -and $list.Contains('chub node --version') -and $list.IndexOf('chub NAME') -lt $list.IndexOf('Available commands')) 'Native command example'
+    Assert-Check ($list.Contains('Keep your installed skill up to date') -and $list.Contains($path) -and $list.Contains('chub --skill')) 'Skill update guidance'
+    & $exe --skill > "$stage/export.md"
+    Assert-Check ($LASTEXITCODE -eq 0 -and (Get-Content "$stage/export.md" -Raw).TrimEnd() -ceq $md.TrimEnd()) 'Exported skill'
     $version = $lines[0]
     Assert-Check ($version -match '^chub \S+$' -and ($md -split "`n") -contains $version) 'Matching launcher version'
     if ($env:CHUB_VERSION) { Assert-Check ($version -eq "chub $env:CHUB_VERSION") 'Unexpected release version' }
@@ -50,6 +54,13 @@ try {
     Remove-Item -LiteralPath $cfg.updatePath
     $standard = (& $exe --skill) -join "`n"
     Assert-Check (!$standard.Contains('CLI-HUB maintainer') -and !$standard.Contains($localStamp)) 'Missing local build'
+    $blocked = Join-Path $stage 'skills/blocked'
+    Set-Content $blocked 'not a directory'
+    $cfg.skill.slug = 'blocked'
+    $cfg | ConvertTo-Json -Depth 10 | Set-Content $config
+    $shown = (& $exe --skill) -join "`n"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $shown.Contains("name: 'blocked'") -and $shown.Contains('chub --skill')) 'Skill without directory access'
+    $cfg.skill.slug = 'another-hub'
     $cfg.updatePath = $bin
     $cfg | ConvertTo-Json -Depth 10 | Set-Content $config
     $stream=[IO.File]::OpenWrite($exe)

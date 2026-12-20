@@ -34,7 +34,9 @@ Run `chub NAME` followed by the program's usual arguments. It inherits the curre
 
 ## Catalog
 
-Run `chub --skill-path` to locate the generated Markdown catalog or `chub --skill` to print it. Commands are grouped by their first tag. Keep descriptions, tags and optional skill hints suitable for sharing. The catalog excludes environment variables and fixed arguments.
+Run `chub --skill-path` to locate the generated Markdown catalog. If you cannot access that path, use `chub --skill` to read it or `chub --skill > SKILL.md` to save a copy. Update the installed copy whenever the `Skill updated (UTC)` timestamp changes.
+
+Commands are grouped by their first tag. Keep descriptions, tags and optional skill hints suitable for sharing. The catalog excludes environment variables and fixed arguments.
 
 The launcher generates `skills/<slug>/SKILL.md` beside the executable. Before using an installed copy, run `chub` without arguments and compare the `Skill updated (UTC)` timestamps. If they differ, replace the copy with the file listed under `Skill` and read it again. The timestamp changes when the skill content changes.
 
