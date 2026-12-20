@@ -1,0 +1,66 @@
+name: Windows release
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Check and build
+        shell: pwsh
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add clippy rustfmt
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = (cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json).packages[0].version
+          $env:CHUB_VERSION = "$version-build.$env:GITHUB_RUN_NUMBER"
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --locked --release
+          pwsh -NoProfile -File tests/smoke.ps1
+          Copy-Item target/release/chub.exe .
+          if ((./chub.exe --version) -ne "chub $env:CHUB_VERSION") { throw 'Unexpected version' }
+          "v$env:CHUB_VERSION" | Set-Content tag.txt
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: windows-x64
+          overwrite: true
+          path: |
+            chub.exe
+            tag.txt
+  release:
+    needs: check
+    if: github.event_name == 'push'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+      - name: Publish tested executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag=$(tr -d '\r\n' < tag.txt)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" chub.exe --clobber
+          else
+            gh release create "$tag" chub.exe --target "$GITHUB_SHA" --title "CLI Hub $tag" --generate-notes
+          fi
