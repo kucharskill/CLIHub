@@ -47,6 +47,7 @@ pub struct Entry {
 #[derive(Default, Serialize, Deserialize)]
 pub struct Cache {
     updated: Option<jiff::Timestamp>,
+    skill_hash: Option<String>,
     pub tools: BTreeMap<String, Entry>,
 }
 
@@ -166,15 +167,48 @@ impl<'a> Registry<'a> {
     pub fn render(&self) -> (Cache, String, String, String, Result<()>) {
         let snapshot = self.snapshot().ok();
         let (cache, _guard) = snapshot.unzip();
-        let cache = cache.unwrap_or_default();
+        let mut cache = cache.unwrap_or_default();
+        let (date, list, md, saved) = self.publish_skill(&mut cache, false);
+        (cache, date, list, md, saved)
+    }
+
+    fn publish_skill(
+        &self,
+        cache: &mut Cache,
+        dirty: bool,
+    ) -> (String, String, String, Result<()>) {
+        const STAMP: &str = "{{skill_updated}}";
+        let (list, template) = self.data.render(self.slug, STAMP, cache);
+        // Include template and local-mode changes even when chub.json is untouched.
+        let fingerprint = hash(template.as_bytes());
+        let changed = cache.skill_hash.as_ref() != Some(&fingerprint) || cache.updated.is_none();
+        if changed {
+            let now = jiff::Timestamp::now();
+            // Distinguish successive revisions even when rendered within one second.
+            cache.updated = Some(match cache.updated {
+                Some(prev) if prev.as_second() >= now.as_second() => {
+                    jiff::Timestamp::from_second(prev.as_second().saturating_add(1)).unwrap_or(now)
+                }
+                _ => now,
+            });
+            cache.skill_hash = Some(fingerprint);
+        }
         let date = cache
             .updated
             .unwrap_or(self.date)
-            .max(self.date)
+            .strftime("%Y-%m-%d %H:%M:%S")
             .to_string();
-        let (list, md) = self.data.render(self.slug, &date, &cache);
-        let saved = save_atomic(&self.path, &md);
-        (cache, date, list, md, saved)
+        let md = template.replacen(STAMP, &date, 1);
+        let saved = (|| {
+            if dirty || changed {
+                save_atomic(
+                    &self.root.join("cache.json"),
+                    &serde_json::to_string(cache)?,
+                )?;
+            }
+            save_atomic(&self.path, &md)
+        })();
+        (date, list, md, saved)
     }
 
     fn store(&self, name: &str, update: impl FnOnce(&mut Entry)) -> Result<bool> {
@@ -185,23 +219,10 @@ impl<'a> Registry<'a> {
         }
         let t = &self.data.tools[name];
         let entry = cache.tools.entry(name.to_owned()).or_default();
-        let old = entry.clone();
         update(entry);
         entry.signature = signature(t);
         let pending = t.help.is_some() && entry.help_due();
-        if old.version != entry.version || old.help != entry.help {
-            cache.updated = Some(jiff::Timestamp::now());
-        }
-        save_atomic(
-            &self.root.join("cache.json"),
-            &serde_json::to_string(&cache)?,
-        )?;
-        let date = cache
-            .updated
-            .unwrap_or(self.date)
-            .max(self.date)
-            .to_string();
-        save_atomic(&self.path, &self.data.render(self.slug, &date, &cache).1)?;
+        self.publish_skill(&mut cache, true).3?;
         Ok(pending)
     }
     fn start(&self, name: &str, help_only: bool) {

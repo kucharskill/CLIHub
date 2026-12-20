@@ -33,7 +33,6 @@ jobs:
           cargo build --locked --release
           pwsh -NoProfile -File tests/smoke.ps1
           Copy-Item target/release/chub.exe .
-          if ((./chub.exe --version) -ne "chub $env:CHUB_VERSION") { throw 'Unexpected version' }
           "v$env:CHUB_VERSION" | Set-Content tag.txt
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push'

@@ -14,11 +14,22 @@ try {
     $before = (Get-FileHash $config).Hash
     & "$root/install.ps1" -InstallDir $stage -Source $bin -NoPath
     Assert-Check ((Get-FileHash $config).Hash -eq $before) 'Registry overwritten'
-    $list = (& $exe) -join "\n"
+    $lines = & $exe
+    $list = $lines -join "`n"
     Assert-Check ($list.Contains('[3] ffmpeg') -and $list.Contains('[1] probe')) 'Inventory'
     $path = & $exe --skill-path
     $t = (Get-Item $path).LastWriteTimeUtc
     $md = Get-Content $path -Raw
+    $version = $lines[0]
+    Assert-Check ($version -match '^chub \S+$' -and ($md -split "`n") -contains $version) 'Matching launcher version'
+    if ($env:CHUB_VERSION) { Assert-Check ($version -eq "chub $env:CHUB_VERSION") 'Unexpected release version' }
+    foreach ($flag in '--help','--version') {
+        $errorText = & $exe $flag 2>&1
+        Assert-Check ($LASTEXITCODE -eq 1 -and "$errorText".Contains("Unknown command $flag")) 'No built-in help/version flags'
+    }
+    $stamp = [regex]::Match($md, '(?m)^Skill updated \(UTC\): \d{4}-\d\d-\d\d \d\d:\d\d:\d\d$').Value
+    Assert-Check ($stamp -and $list.Contains($stamp) -and $list.IndexOf('AI agents') -gt 0 -and $list.IndexOf('AI agents') -lt $list.IndexOf('Available commands')) 'Agent catalog heading'
+    Assert-Check ($md.Contains('AI agents') -and $md.Contains('AGENTS.md') -and $md.Contains('without arguments') -and !$md.Contains('CLI-HUB maintainer')) 'Standard skill'
     Assert-Check ($md.Contains('## video') -and !$md.Contains('private-value')) 'Skill'
     & $exe node --version
     Assert-Check ($LASTEXITCODE -eq 0 -and (Get-Item $path).LastWriteTimeUtc -eq $t) 'Unchanged skill'
@@ -30,13 +41,22 @@ try {
     $cfg | ConvertTo-Json -Depth 10 | Set-Content $config
     $new = & $exe --skill-path
     Assert-Check ($new.Contains('another-hub') -and (Get-Content $new -Raw).Contains('Updated')) 'Changed slug'
+    $beforeLocal = Get-Content $new -Raw
+    Copy-Item $bin $cfg.updatePath
+    $localList = (& $exe) -join "`n"
+    $local = Get-Content $new -Raw
+    $localStamp = ($local -split "`n" | Where-Object { $_.StartsWith('Skill updated') })
+    Assert-Check ($local.Contains('CLI-HUB maintainer') -and !$local.Contains($stage) -and $localList.Contains($localStamp) -and !$beforeLocal.Contains($localStamp)) 'Local maintainer and timestamp'
+    Remove-Item -LiteralPath $cfg.updatePath
+    $standard = (& $exe --skill) -join "`n"
+    Assert-Check (!$standard.Contains('CLI-HUB maintainer') -and !$standard.Contains($localStamp)) 'Missing local build'
     $cfg.updatePath = $bin
     $cfg | ConvertTo-Json -Depth 10 | Set-Content $config
     $stream=[IO.File]::OpenWrite($exe)
     try { $stream.Seek(0,'End') | Out-Null; $stream.WriteByte(1) } finally { $stream.Dispose() }
-    & $exe --version
+    & $exe | Out-Null
     Assert-Check ((Get-FileHash $exe).Hash -eq (Get-FileHash $bin).Hash) 'Running executable update'
-    & $exe --version
+    & $exe | Out-Null
     Assert-Check ($LASTEXITCODE -eq 0) 'Updated executable'
     node "$PSScriptRoot/metadata.cjs"
     Assert-Check ($LASTEXITCODE -eq 0) 'Metadata tests'

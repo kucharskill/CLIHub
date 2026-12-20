@@ -69,12 +69,9 @@ fn now() -> u64 {
         .as_secs()
 }
 
-fn local(exe: &Path, path: &str) -> Result<()> {
-    let src = Path::new(path);
-    if src.is_absolute() && src.is_file() {
-        install(exe, src, &digest(src)?)?;
-    }
-    Ok(())
+pub fn local_source(source: &serde_json::Value) -> Option<&Path> {
+    let path = Path::new(source.as_str()?);
+    (path.is_absolute() && path.is_file() && File::open(path).is_ok()).then_some(path)
 }
 
 pub fn start(exe: &Path, source: &serde_json::Value) {
@@ -93,8 +90,8 @@ pub fn start(exe: &Path, source: &serde_json::Value) {
         }
     }
     if !source.is_null() {
-        if let Some(path) = source.as_str() {
-            let _ = local(exe, path);
+        if let Some(path) = local_source(source) {
+            let _ = digest(path).and_then(|expected| install(exe, path, &expected));
         }
         return;
     }
