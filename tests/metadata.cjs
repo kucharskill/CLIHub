@@ -92,6 +92,36 @@ else console.log('run');
   assert.equal(result.stderr,'');
   assert(read().tools.a.error);
   assert.equal(read().tools.b.version,'3.0');
+  // Independent probes must not inherit the tool's fixed args or private env.
+  fs.writeFileSync('diagnostic.cjs',`
+    if (process.env.CHUB_TOOL_ONLY) process.exit(2);
+    require('node:fs').appendFileSync('probes',process.argv[2]+'\\n');
+    console.log(process.argv[2]==='help'?'independent help':'release 4.5');
+  `);
+  const diagnostic=mode=>({command:process.execPath,args:['diagnostic.cjs',mode]});
+  cfg.tools={c:{...tool,env:{CHUB_TOOL_ONLY:'yes'},
+    version:{...diagnostic('version'),pattern:'^release ([0-9.]+)$'},help:diagnostic('help')}};
+  save();
+  assert.equal(run(['c','work']).stdout,'run\n');
+  await waitFor(()=>md().includes('independent help'));
+  assert.equal(read().tools.c.version,'4.5');
+  for(const mode of ['version','help']){
+    assert.equal(run(['c',...diagnostic(mode).args]).stdout,'run\n');
+  }
+  assert.equal(read().tools.c.version,'4.5');
+  assert.equal(read().tools.c.help,'independent help');
+  assert.deepEqual(fs.readFileSync('probes','utf8').trim().split('\n'),['version','help']);
+  cfg.tools.c.help={args:['--help']};
+  save();
+  run(['--refresh']);
+  assert.equal(read().tools.c.help,'short help');
+  assert.equal(read().tools.c.version,'4.5');
+  cfg.tools.c.version.command='chub-missing-probe.exe';
+  save();
+  run(['--refresh']);
+  assert(read().tools.c.error);
+  assert.equal(read().tools.c.version,null);
+  assert.equal(run(['c','work']).stdout,'run\n');
   console.log('Metadata checks passed');
 }
 process.chdir(cwd);

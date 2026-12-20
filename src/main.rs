@@ -33,8 +33,7 @@ struct Tool {
     #[serde(default)]
     skill: String,
     version: Option<metadata::Version>,
-    #[serde(default, deserialize_with = "metadata::help_args")]
-    help: Option<Vec<String>>,
+    help: Option<metadata::Help>,
 }
 
 #[derive(Default, Deserialize)]
@@ -133,9 +132,10 @@ fn save_atomic(path: &Path, md: &str) -> Result<()> {
     Ok(())
 }
 
-fn command(t: &Tool) -> Result<Command> {
+fn command(t: &Tool, diagnostic: Option<&str>) -> Result<Command> {
+    let program = diagnostic.unwrap_or(&t.command);
     let mut cmd =
-        if cfg!(windows) && matches!(t.command.to_ascii_lowercase().as_str(), "npx" | "npx.cmd") {
+        if cfg!(windows) && matches!(program.to_ascii_lowercase().as_str(), "npx" | "npx.cmd") {
             let paths = env::var_os("PATH").unwrap_or_default();
             let dir = env::split_paths(&paths)
                 .find(|d| {
@@ -148,9 +148,11 @@ fn command(t: &Tool) -> Result<Command> {
             c.arg(dir.join("node_modules/npm/bin/npx-cli.js"));
             c
         } else {
-            Command::new(&t.command)
+            Command::new(program)
         };
-    cmd.args(&t.args).envs(&t.env);
+    if diagnostic.is_none() {
+        cmd.args(&t.args).envs(&t.env);
+    }
     Ok(cmd)
 }
 

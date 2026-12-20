@@ -46,7 +46,20 @@ Set `version.args` to the arguments that print a version. The first capture grou
 
 The first ordinary use of a configured tool starts a background check. Its next check runs on use after 24 hours or after changes to the command, fixed arguments, environment settings or probe definitions. Help follows version changes. Tools with help alone refresh it on the same daily schedule. Listing the catalog reads cached results.
 
-Running the exact configured arguments updates the cache from that invocation. Run `chub --refresh` to check all configured tools immediately, including help. Each automatic probe has 15 seconds and a capture limit of 64 KiB per stream. A failed version check displays `unknown`. Check the per-installation cache under `%TEMP%\chub\<hash>\cache.json` for the last attempt and error.
+By default, probes use the tool's command, fixed arguments and environment settings. Running the exact probe arguments yourself also updates the cache. Both `"help": ["--help"]` and `"help": {"args": ["--help"]}` work.
+
+To run a separate diagnostic program, set `command` inside `version` or `help`. For example, a registry entry can read a version and short usage note from two local files using PowerShell:
+
+```json
+{
+  "version": {"command": "powershell.exe", "args": ["-NoProfile", "-Command", "Get-Content 'C:/Tools/VERSION'"]},
+  "help": {"command": "powershell.exe", "args": ["-NoProfile", "-Command", "Get-Content 'C:/Tools/USAGE.txt'"]}
+}
+```
+
+Independent probes inherit the launcher's environment and use only their own arguments. Tool-specific environment overrides and fixed arguments stay with the tool. A user invocation with matching arguments still runs the original tool and does not supply the probe result.
+
+Run `chub --refresh` to check all configured tools immediately, including help. Each automatic probe has 15 seconds and a capture limit of 64 KiB per stream. A failed version check displays `unknown`. Check the per-installation cache under `%TEMP%\chub\<hash>\cache.json` for the last attempt and error.
 
 ## Local diagnostics
 

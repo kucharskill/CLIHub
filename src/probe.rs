@@ -92,7 +92,7 @@ fn piped() -> bool {
 }
 
 pub fn invoke(enabled: bool, name: &str, t: &Tool, args: &[std::ffi::OsString]) -> Result<i32> {
-    let mut cmd = command(t)?;
+    let mut cmd = command(t, None)?;
     cmd.args(args);
     let capture = enabled && piped();
     let log = Log::start(enabled, name, &cmd, "command", capture);
@@ -109,8 +109,15 @@ pub fn invoke(enabled: bool, name: &str, t: &Tool, args: &[std::ffi::OsString]) 
     result
 }
 
-pub fn run(enabled: bool, name: &str, t: &Tool, args: &[String], kind: &str) -> Result<Output> {
-    let mut cmd = command(t)?;
+pub fn run(
+    enabled: bool,
+    name: &str,
+    t: &Tool,
+    diagnostic: Option<&str>,
+    args: &[String],
+    kind: &str,
+) -> Result<Output> {
+    let mut cmd = command(t, diagnostic)?;
     cmd.args(args);
     let live = matches!(kind, "help" | "version");
     let capture = !live || piped();

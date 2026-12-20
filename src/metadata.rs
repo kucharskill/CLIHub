@@ -18,19 +18,37 @@ fn nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<S
     Ok(args)
 }
 
-pub fn help_args<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<Option<Vec<String>>, D::Error> {
-    nonempty(d).map(Some)
-}
-
 const DAY: i64 = 86400;
 
 #[derive(Serialize, Deserialize)]
-pub struct Version {
+pub struct Probe {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command: Option<String>,
     #[serde(deserialize_with = "nonempty")]
     args: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Version {
+    #[serde(flatten)]
+    probe: Probe,
     pattern: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Help {
+    Args(#[serde(deserialize_with = "nonempty")] Vec<String>),
+    Detailed(Probe),
+}
+
+impl Help {
+    fn parts(&self) -> (Option<&str>, &[String]) {
+        match self {
+            Self::Args(args) => (None, args),
+            Self::Detailed(p) => (p.command.as_deref(), &p.args),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -260,16 +278,24 @@ impl<'a> Registry<'a> {
             entry.record(
                 t,
                 true,
-                &probe::run(self.data.logging, name, t, &v.args, "version_probe"),
+                &probe::run(
+                    self.data.logging,
+                    name,
+                    t,
+                    v.probe.command.as_deref(),
+                    &v.probe.args,
+                    "version_probe",
+                ),
             );
         }
-        if let Some(args) = &t.help
+        if let Some(help) = &t.help
             && (force || t.version.is_none() || entry.help_due())
         {
+            let (command, args) = help.parts();
             entry.record(
                 t,
                 false,
-                &probe::run(self.data.logging, name, t, args, "help_probe"),
+                &probe::run(self.data.logging, name, t, command, args, "help_probe"),
             );
         }
         // A live invocation that finished during a probe takes precedence.
@@ -289,15 +315,25 @@ impl<'a> Registry<'a> {
         args: Vec<OsString>,
     ) -> Result<i32> {
         let entry = cache.tools.remove(name).unwrap_or_default();
-        let version = t.version.as_ref().map(|v| &v.args);
-        let matches =
-            |a: &&Vec<String>| !a.is_empty() && args.iter().eq(a.iter().map(std::ffi::OsStr::new));
-        let v = version.filter(matches);
-        if let Some(exact) = v.or_else(|| t.help.as_ref().filter(matches)) {
+        // A separate diagnostic executable never owns the tool's arguments.
+        let matches = |a: &&[String]| args.iter().eq(a.iter().map(std::ffi::OsStr::new));
+        let v = t
+            .version
+            .as_ref()
+            .filter(|v| v.probe.command.is_none())
+            .map(|v| v.probe.args.as_slice())
+            .filter(matches);
+        let help = t
+            .help
+            .as_ref()
+            .map(Help::parts)
+            .and_then(|(cmd, a)| cmd.is_none().then_some(a));
+        if let Some(exact) = v.or_else(|| help.filter(matches)) {
             let output = probe::run(
                 self.data.logging,
                 name,
                 t,
+                None,
                 exact,
                 if v.is_some() { "version" } else { "help" },
             );
@@ -307,7 +343,7 @@ impl<'a> Registry<'a> {
             }
             return Ok(output?.code);
         }
-        if (version.is_some() || t.help.is_some()) && entry.due(t) {
+        if (t.version.is_some() || t.help.is_some()) && entry.due(t) {
             self.start(name, false);
         }
         probe::invoke(self.data.logging, name, t, &args)
