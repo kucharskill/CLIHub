@@ -326,6 +326,11 @@ impl Log {
             state.emit(json!({"event":"spawn","pid":pid}));
         }
     }
+    pub fn pipe_closed(&self, i: usize) {
+        if let Ok(mut state) = self.0.lock() {
+            state.emit(json!({"event":"pipe_closed","stream":NAMES[i]}));
+        }
+    }
     pub fn data(&self, i: usize, buf: &[u8]) {
         let Ok(mut state) = self.0.lock() else { return };
         if state.file.is_none() {

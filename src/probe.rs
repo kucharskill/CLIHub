@@ -28,12 +28,22 @@ fn drain(
         if n == 0 {
             return Ok(saved);
         }
-        if let Some(out) = &mut mirror {
-            out.write_all(&buf[..n])?;
-            out.flush()?;
-        }
         if let Some(log) = &log {
             log.data(index, &buf[..n]);
+        }
+        if let Some(out) = &mut mirror
+            && let Err(e) = out.write_all(&buf[..n]).and_then(|_| out.flush())
+        {
+            if e.kind() != io::ErrorKind::BrokenPipe
+                && !(cfg!(windows) && matches!(e.raw_os_error(), Some(109 | 232)))
+            {
+                return Err(e);
+            }
+            if let Some(log) = &log {
+                log.pipe_closed(index);
+            }
+            // Close the reader so unbounded producers can stop. Discard partial metadata.
+            return Ok(Vec::new());
         }
         if !save {
             continue;
@@ -41,6 +51,13 @@ fn drain(
         let take = n.min(LIMIT + 1 - saved.len());
         saved.extend_from_slice(&buf[..take]);
     }
+}
+
+#[test]
+fn output_write_failure_is_not_a_closed_pipe() {
+    let mut full = &mut [][..];
+    let error = drain(&b"data"[..], Some(&mut full), None, 1, false).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WriteZero);
 }
 
 // Automatic probes can launch an entire npm tree. End it before joining pipe readers.
