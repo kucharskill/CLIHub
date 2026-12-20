@@ -19,6 +19,7 @@ Edit `%LOCALAPPDATA%\Programs\CLIHub\chub.json`. This example registers one tool
   "tools": {
     "node": {
       "command": "node",
+      "version": { "args": ["--version"], "pattern": "^v(\\S+)" },
       "description": "Run JavaScript with Node.js.",
       "tags": ["development"],
       "skill": "Use --version to check the installed version."
@@ -35,7 +36,15 @@ Run `chub NAME` followed by the program's usual arguments. It inherits the curre
 
 Run `chub --skill-path` to locate the generated Markdown catalog or `chub --skill` to print it. Commands are grouped by their first tag. Keep descriptions, tags and optional skill hints suitable for sharing. The catalog excludes environment variables and fixed arguments.
 
-The launcher refreshes the generated file beside the executable under `skills/<slug>/SKILL.md` when the catalog changes. Compare a copied catalog's timestamp with `chub --version` to check freshness.
+The launcher refreshes `skills/<slug>/SKILL.md` beside the executable when the registry or displayed metadata changes. Compare a copied catalog's timestamp with `chub --version` to check freshness.
+
+## Optional versions and help
+
+Set `version.args` to the arguments that print a version. The first capture group of `pattern` selects the version from stdout or stderr. Without a pattern, the entire trimmed output must be a number or a dotted numeric version. Add `"help": ["--help"]` only for short, shareable help. CLI Hub includes that output verbatim in the skill. Choose arguments that are safe to run unattended.
+
+The first ordinary use of a configured tool starts a background check. Its next check runs on use after 24 hours or after changes to the command, fixed arguments, environment settings or probe definitions. Help follows version changes. Tools with help alone refresh it on the same daily schedule. Listing the catalog reads cached results.
+
+Running the exact configured arguments updates the cache from that invocation. Run `chub --refresh` to check all configured tools immediately, including help. Each automatic probe has 15 seconds and a capture limit of 64 KiB per stream. A failed version check displays `unknown`. Check the per-installation cache under `%TEMP%\chub\<hash>\cache.json` for the last attempt and error.
 
 ## Updates
 

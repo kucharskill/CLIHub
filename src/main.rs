@@ -1,3 +1,5 @@
+mod metadata;
+mod probe;
 mod update;
 
 use serde::Deserialize;
@@ -27,6 +29,9 @@ struct Tool {
     tags: Vec<String>,
     #[serde(default)]
     skill: String,
+    version: Option<metadata::Version>,
+    #[serde(default, deserialize_with = "metadata::help_args")]
+    help: Option<Vec<String>>,
 }
 
 #[derive(Default, Deserialize)]
@@ -58,20 +63,36 @@ fn valid_slug(s: &str) -> bool {
 }
 
 impl Catalog {
-    fn render(&self, slug: &str, date: &str) -> (String, String) {
+    fn render(&self, slug: &str, date: &str, cache: &metadata::Cache) -> (String, String) {
         let mut groups = BTreeMap::<&str, Vec<String>>::new();
         let mut list = format!("Available commands ({})\n", self.tools.len());
         for (i, (name, t)) in self.tools.iter().enumerate() {
+            let entry = cache.tools.get(name);
+            let version = if t.version.is_some() {
+                format!(
+                    " (version: {})",
+                    entry
+                        .and_then(|e| e.version.as_deref())
+                        .unwrap_or("unknown")
+                )
+            } else {
+                String::new()
+            };
             let tags = t.tags.join(", ");
             list.push_str(&format!(
-                "[{}] {name} [{tags}] {}\n",
+                "[{}] {name}{version} [{tags}] {}\n",
                 self.tools.len() - i,
                 t.description
             ));
-            let mut line = format!("- `chub {name}` {}", t.description);
+            let mut line = format!("- `chub {name}`{version} {}", t.description);
             if !t.skill.is_empty() {
                 line.push(' ');
                 line.push_str(&t.skill);
+            }
+            if let Some(help) = entry.and_then(|e| e.help.as_deref()) {
+                let fence = "`"
+                    .repeat(3.max(1 + help.split(|c| c != '`').map(str::len).max().unwrap_or(0)));
+                line.push_str(&format!("\n\n{fence}text\n{help}\n{fence}\n"));
             }
             groups
                 .entry(t.tags.first().map_or("Other", String::as_str))
@@ -88,7 +109,7 @@ impl Catalog {
     }
 }
 
-fn save_skill(path: &Path, md: &str) -> Result<()> {
+fn save_atomic(path: &Path, md: &str) -> Result<()> {
     if fs::read(path).is_ok_and(|s| s == md.as_bytes()) {
         return Ok(());
     }
@@ -130,7 +151,7 @@ fn run() -> Result<i32> {
     let file = dir.join("chub.json");
     if name == "--help" {
         println!(
-            "chub [NAME [ARGS...]] | --version | --skill | --skill-path\nConfigure commands in {}",
+            "chub [NAME [ARGS...]] | --version | --skill | --skill-path | --refresh\nConfigure commands in {}",
             file.display()
         );
         return Ok(0);
@@ -140,7 +161,7 @@ fn run() -> Result<i32> {
         return Ok(0);
     }
     let input = fs::File::open(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let date = jiff::Timestamp::try_from(input.metadata()?.modified()?)?.to_string();
+    let date = jiff::Timestamp::try_from(input.metadata()?.modified()?)?;
     let data: Catalog = serde_json::from_reader(input)?;
     if name == "--internal-update" {
         if data.update_path.is_null() {
@@ -148,16 +169,31 @@ fn run() -> Result<i32> {
         }
         return Ok(0);
     }
-    update::start(&exe, &data.update_path);
+
     let slug = data.skill.slug.as_deref().unwrap_or("cli-hub");
     if !valid_slug(slug) {
         return Err("Invalid skill.slug".into());
     }
-    let path = dir.join("skills").join(slug).join("SKILL.md");
-    let (list, md) = data.render(slug, &date);
-    let saved = save_skill(&path, &md);
+    let registry = metadata::Registry::new(&data, &exe, slug, date);
+    if name == "--internal-probe" {
+        let target = args.next().ok_or("Missing target")?;
+        let _ = registry.refresh(
+            target.to_str().ok_or("Invalid target")?,
+            false,
+            args.next().is_some_and(|s| s == "help"),
+        );
+        return Ok(0);
+    }
+    update::start(&exe, &data.update_path);
+    if name == "--refresh" {
+        for target in data.tools.keys() {
+            registry.refresh(target, true, false)?;
+        }
+    }
+    let path = &registry.path;
+    let (cache, date, list, md, saved) = registry.render();
     match name {
-        "" => {
+        "" | "--refresh" => {
             saved?;
             println!(
                 "chub {VERSION}\nCatalog updated: {date}\n{list}Skill: {}",
@@ -175,8 +211,7 @@ fn run() -> Result<i32> {
                 .tools
                 .get(name)
                 .ok_or_else(|| format!("Unknown command {name}. Run chub to list commands."))?;
-            let result = command(t)?.args(args).status()?;
-            return Ok(result.code().unwrap_or(1));
+            return registry.invoke(cache, name, t, args.collect());
         }
     }
     Ok(0)

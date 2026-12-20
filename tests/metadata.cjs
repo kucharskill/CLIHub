@@ -1,0 +1,98 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const {spawnSync, spawn} = require('node:child_process');
+const {once} = require('node:events');
+const {setTimeout: delay} = require('node:timers/promises');
+
+const exe = process.env.CHUB_TEST_EXE;
+const cwd = path.dirname(exe);
+const config = path.join(cwd, 'chub.json');
+const env = {...process.env, TEMP: cwd, TMP: cwd};
+const log = path.join(cwd, 'calls');
+function run(args, status=0) {
+  const r = spawnSync(exe, args, {cwd, env, encoding:'utf8', timeout:25000});
+  assert.equal(r.status, status, r.stderr || String(r.error));
+  return r;
+}
+async function waitFor(test) {
+  for (let i=0; i<100; i++) {
+    if (test()) return;
+    await delay(50);
+  }
+  assert.fail('Timed out waiting for background refresh');
+}
+
+async function test() {
+  fs.writeFileSync(path.join(cwd,'tool.cjs'),String.raw`
+const fs=require('node:fs');
+const arg=process.argv.slice(2).join(' ');
+fs.appendFileSync('calls',arg+'\n');
+if (arg==='--version') {
+  const v=fs.readFileSync('version','utf8');
+  process.stdout.write('notice\n');
+  process.stderr.write('release '+v+'\n');
+  if (v==='fail') process.exitCode=19;
+  setTimeout(()=>{},150);
+} else if(arg==='--help') console.log('short help');
+else if(arg==='hang') setInterval(()=>{},1000);
+else console.log('run');
+`);
+  const tool={command:'node', args:['tool.cjs'],description:'fixture',
+    version:{args:['--version'],pattern:'^release ([0-9.]+)$'},help:['--help']};
+  const cfg={updatePath:'missing',tools:{a:tool,b:{...tool,help:undefined}}};
+  const save=()=>fs.writeFileSync(config,JSON.stringify(cfg));
+  save();
+  fs.writeFileSync('version','1.2');
+  const skill=run(['--skill-path']).stdout.trim();
+  assert.match(run([]).stdout,/a \(version: unknown\)/);
+  assert(!fs.existsSync(log));
+  const jobs=Array.from({length:5},()=>once(spawn(exe,['a','work'],{cwd,env}),'close'));
+  for(const [code] of await Promise.all(jobs)) assert.equal(code,0);
+  const md=()=>fs.readFileSync(skill,'utf8');
+  await waitFor(()=>md().includes('short help'));
+  assert.match(md(),/version: 1\.2/);
+  const calls=()=>fs.readFileSync(log,'utf8').trim().split('\n').filter(a=>a!=='work');
+  assert.deepEqual(calls(),['--version','--help']);
+  const root=path.join(cwd,'chub');
+  const file=path.join(root,fs.readdirSync(root)[0],'cache.json');
+  const read=()=>JSON.parse(fs.readFileSync(file));
+  const old=read();
+  assert.deepEqual(Object.keys(old.tools),['a']);
+  old.tools.a.checked-=86401;
+  fs.writeFileSync(file,JSON.stringify(old));
+  assert.equal(run(['a','work']).stdout,'run\n');
+  await waitFor(()=>read().tools.a.checked>old.tools.a.checked);
+  assert.deepEqual(calls(),['--version','--help','--version']);
+  fs.writeFileSync('version','2.3');
+  run(['a','--version','extra']);
+  assert.equal(read().tools.a.version,'1.2');
+  const r=run(['a','--version']);
+  assert.equal(r.stdout,'notice\n');
+  assert.equal(r.stderr,'release 2.3\n');
+  await waitFor(()=>md().includes('short help') && md().includes('version: 2.3'));
+  assert.deepEqual(calls().slice(3),['--version extra','--version','--help']);
+  const checked=read().tools.a.checked;
+  assert.equal(run(['a','--help']).stdout,'short help\n');
+  assert.equal(read().tools.a.checked,checked);
+  fs.writeFileSync('version','fail');
+  run(['b','--version'],19);
+  assert.equal(read().tools.b.error,'exit 19');
+  fs.writeFileSync('version','invalid');
+  run(['b','--version']);
+  assert.equal(read().tools.b.error,'no match');
+  assert.equal(read().tools.b.version,null);
+  run(['b','work']);
+  assert.equal(calls().length,9);
+  fs.writeFileSync('version','3.0');
+  cfg.tools.a.version={args:['hang']};
+  save();
+  const result=run(['--refresh']);
+  assert.match(result.stdout,/a \(version: unknown\)/);
+  assert.equal(result.stderr,'');
+  assert(read().tools.a.error);
+  assert.equal(read().tools.b.version,'3.0');
+  console.log('Metadata checks passed');
+}
+process.chdir(cwd);
+test().catch(e=>{console.error(e);process.exitCode=1;});

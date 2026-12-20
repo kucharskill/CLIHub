@@ -1,0 +1,313 @@
+use super::{Catalog, Result, Tool, probe, save_atomic};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    env,
+    ffi::OsString,
+    fs::{self, File},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+fn nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<String>, D::Error> {
+    let args = Vec::<String>::deserialize(d)?;
+    if args.is_empty() {
+        return Err(serde::de::Error::custom("Expected at least one argument"));
+    }
+    Ok(args)
+}
+
+pub fn help_args<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Vec<String>>, D::Error> {
+    nonempty(d).map(Some)
+}
+
+const DAY: i64 = 86400;
+
+#[derive(Serialize, Deserialize)]
+pub struct Version {
+    #[serde(deserialize_with = "nonempty")]
+    args: Vec<String>,
+    pattern: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Entry {
+    signature: String,
+    checked: Option<i64>,
+    pub version: Option<String>,
+    error: Option<String>,
+    pub help: Option<String>,
+    help_error: Option<String>,
+    help_checked: Option<i64>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct Cache {
+    updated: Option<jiff::Timestamp>,
+    pub tools: BTreeMap<String, Entry>,
+}
+
+fn hash(data: impl AsRef<[u8]>) -> String {
+    format!("{:x}", Sha256::digest(data))
+}
+
+fn signature(t: &Tool) -> String {
+    hash(serde_json::to_vec(&(&t.command, &t.args, &t.env, &t.version, &t.help)).unwrap())
+}
+
+fn lock(path: &Path) -> Result<File> {
+    Ok(File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)?)
+}
+
+impl Entry {
+    fn help_due(&self) -> bool {
+        self.help.is_none()
+            && self.help_checked.is_none_or(|s| {
+                let now = jiff::Timestamp::now().as_second();
+                s > now || now.saturating_sub(s) >= DAY
+            })
+    }
+
+    fn due(&self, t: &Tool) -> bool {
+        let now = jiff::Timestamp::now().as_second();
+        self.checked
+            .is_none_or(|s| s > now || now.saturating_sub(s) >= DAY)
+            || (t.help.is_some() && self.help_due())
+    }
+
+    fn record(&mut self, t: &Tool, version: bool, result: &Result<probe::Output>) {
+        let pattern = version.then(|| {
+            t.version
+                .as_ref()
+                .unwrap()
+                .pattern
+                .as_deref()
+                .unwrap_or(r"\A\s*([0-9]+(?:\.[0-9]+)*)\s*\z")
+        });
+        let value = result
+            .as_ref()
+            .map_err(|e| e.to_string())
+            .and_then(|o| o.parse(pattern));
+        let (value, error) = match value {
+            Ok(v) => (Some(v), None),
+            Err(e) => (None, Some(e)),
+        };
+        if version {
+            if self.version != value {
+                self.help = None;
+                self.help_error = None;
+                self.help_checked = None;
+            }
+            self.version = value;
+            self.error = error;
+        } else {
+            self.help = value;
+            self.help_error = error;
+            self.help_checked = Some(jiff::Timestamp::now().as_second());
+        }
+        if version || t.version.is_none() {
+            self.checked = Some(jiff::Timestamp::now().as_second());
+        }
+    }
+}
+
+pub struct Registry<'a> {
+    pub data: &'a Catalog,
+    pub slug: &'a str,
+    pub path: PathBuf,
+    pub date: jiff::Timestamp,
+    pub exe: &'a Path,
+    root: PathBuf,
+}
+
+impl<'a> Registry<'a> {
+    pub fn new(data: &'a Catalog, exe: &'a Path, slug: &'a str, date: jiff::Timestamp) -> Self {
+        let dir = exe.parent().unwrap();
+        let root = env::temp_dir()
+            .join("chub")
+            .join(hash(dir.join("chub.json").as_os_str().as_encoded_bytes()));
+        Self {
+            data,
+            slug,
+            path: dir.join("skills").join(slug).join("SKILL.md"),
+            date,
+            exe,
+            root,
+        }
+    }
+
+    // Only the read/merge/write step is shared. Never hold this lock while running a CLI.
+    fn snapshot(&self) -> Result<(Cache, File)> {
+        fs::create_dir_all(&self.root)?;
+        let guard = lock(&self.root.join("cache.lock"))?;
+        guard.lock()?;
+        let path = self.root.join("cache.json");
+        let mut cache: Cache = fs::read(&path)
+            .ok()
+            .and_then(|s| serde_json::from_slice(&s).ok())
+            .unwrap_or_default();
+        cache.tools.retain(|n, e| {
+            self.data
+                .tools
+                .get(n)
+                .is_some_and(|t| signature(t) == e.signature)
+        });
+        Ok((cache, guard))
+    }
+
+    pub fn render(&self) -> (Cache, String, String, String, Result<()>) {
+        let snapshot = self.snapshot().ok();
+        let (cache, _guard) = snapshot.unzip();
+        let cache = cache.unwrap_or_default();
+        let date = cache
+            .updated
+            .unwrap_or(self.date)
+            .max(self.date)
+            .to_string();
+        let (list, md) = self.data.render(self.slug, &date, &cache);
+        let saved = save_atomic(&self.path, &md);
+        (cache, date, list, md, saved)
+    }
+
+    fn store(&self, name: &str, update: impl FnOnce(&mut Entry)) -> Result<bool> {
+        let (mut cache, _guard) = self.snapshot()?;
+        let modified = fs::metadata(self.exe.with_file_name("chub.json"))?.modified()?;
+        if self.date != jiff::Timestamp::try_from(modified)? {
+            return Err("Registry changed".into());
+        }
+        let t = &self.data.tools[name];
+        let entry = cache.tools.entry(name.to_owned()).or_default();
+        let old = entry.clone();
+        update(entry);
+        entry.signature = signature(t);
+        let pending = t.help.is_some() && entry.help_due();
+        if old.version != entry.version || old.help != entry.help {
+            cache.updated = Some(jiff::Timestamp::now());
+        }
+        save_atomic(
+            &self.root.join("cache.json"),
+            &serde_json::to_string(&cache)?,
+        )?;
+        let date = cache
+            .updated
+            .unwrap_or(self.date)
+            .max(self.date)
+            .to_string();
+        save_atomic(&self.path, &self.data.render(self.slug, &date, &cache).1)?;
+        Ok(pending)
+    }
+    fn start(&self, name: &str, help_only: bool) {
+        let mut cmd = Command::new(self.exe);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
+        let _ = cmd
+            .arg("--internal-probe")
+            .arg(name)
+            .arg(if help_only { "help" } else { "due" })
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+
+    pub fn refresh(&self, name: &str, force: bool, help_only: bool) -> Result<()> {
+        let t = self.data.tools.get(name).ok_or("Unknown command")?;
+        if t.version.is_none() && t.help.is_none() {
+            return Ok(());
+        }
+        fs::create_dir_all(&self.root)?;
+        let guard = lock(&self.root.join(format!("{}.lock", hash(name))))?;
+        if force {
+            guard.lock()?;
+        } else {
+            guard.try_lock()?;
+        }
+        let mut entry = self.snapshot()?.0.tools.remove(name).unwrap_or_default();
+        if !force && !entry.due(t) {
+            return Ok(());
+        }
+        let original = entry.clone();
+        if !help_only && let Some(v) = &t.version {
+            entry.record(t, true, &probe::run(t, &v.args, false));
+        }
+        if let Some(args) = &t.help
+            && (force || t.version.is_none() || entry.help_due())
+        {
+            entry.record(t, false, &probe::run(t, args, false));
+        }
+        // A live invocation that finished during a probe takes precedence.
+        self.store(name, |current| {
+            if *current == original {
+                *current = entry;
+            }
+        })?;
+        Ok(())
+    }
+
+    pub fn invoke(
+        &self,
+        mut cache: Cache,
+        name: &str,
+        t: &Tool,
+        args: Vec<OsString>,
+    ) -> Result<i32> {
+        let entry = cache.tools.remove(name).unwrap_or_default();
+        let version = t.version.as_ref().map(|v| &v.args);
+        let matches =
+            |a: &&Vec<String>| !a.is_empty() && args.iter().eq(a.iter().map(std::ffi::OsStr::new));
+        let v = version.filter(matches);
+        if let Some(exact) = v.or_else(|| t.help.as_ref().filter(matches)) {
+            let output = probe::run(t, exact, true);
+            let pending = self.store(name, |e| e.record(t, v.is_some(), &output));
+            if v.is_some() && matches!(pending, Ok(true)) {
+                self.start(name, true);
+            }
+            return Ok(output?.code);
+        }
+        if (version.is_some() || t.help.is_some()) && entry.due(t) {
+            self.start(name, false);
+        }
+        Ok(super::command(t)?.args(args).status()?.code().unwrap_or(1))
+    }
+}
+
+#[test]
+fn numeric_versions_and_invalid_patterns() {
+    let output = Ok(probe::Output {
+        code: 0,
+        stdout: b"1.2.3\n".to_vec(),
+        stderr: vec![],
+    });
+    let mut t: Tool = serde_json::from_str(
+        r#"{"command":"test","description":"Example","version":{"args":["-v"]}}"#,
+    )
+    .unwrap();
+    let mut e = Entry::default();
+    e.record(&t, true, &output);
+    assert_eq!(e.version.as_deref(), Some("1.2.3"));
+    t.version.as_mut().unwrap().pattern = Some("(".into());
+    e.record(&t, true, &output);
+    assert_eq!(e.version, None);
+    assert_eq!(e.error.as_deref(), Some("invalid pattern"));
+    assert!(!e.due(&t));
+}
+
+#[test]
+fn failed_help_can_recover_after_a_day() {
+    let mut e = Entry {
+        help_checked: Some(jiff::Timestamp::now().as_second()),
+        help_error: Some("timeout".into()),
+        ..Default::default()
+    };
+    assert!(!e.help_due());
+    *e.help_checked.as_mut().unwrap() -= DAY;
+    assert!(e.help_due());
+}

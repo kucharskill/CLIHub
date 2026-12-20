@@ -38,6 +38,8 @@ try {
     Assert-Check ((Get-FileHash $exe).Hash -eq (Get-FileHash $bin).Hash) 'Running executable update'
     & $exe --version
     Assert-Check ($LASTEXITCODE -eq 0) 'Updated executable'
+    node "$PSScriptRoot/metadata.cjs"
+    Assert-Check ($LASTEXITCODE -eq 0) 'Metadata tests'
     'Smoke tests passed'
 } finally {
     Remove-Item Env:CHUB_TEST_EXE -ErrorAction SilentlyContinue
