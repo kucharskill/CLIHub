@@ -72,16 +72,17 @@ impl Catalog {
         let mut list = format!("Available commands ({})\n", self.tools.len());
         for (i, (name, t)) in self.tools.iter().enumerate() {
             let entry = cache.tools.get(name);
-            let version = if t.version.is_some() {
-                format!(
-                    " (version: {})",
+            let version = match &t.version {
+                Some(metadata::Version::Fixed(v)) => Some(v.as_str()),
+                Some(metadata::Version::Dynamic(_)) => Some(
                     entry
                         .and_then(|e| e.version.as_deref())
-                        .unwrap_or("unknown")
-                )
-            } else {
-                String::new()
-            };
+                        .unwrap_or("unknown"),
+                ),
+                None => None,
+            }
+            .map(|v| format!(" (version: {v})"))
+            .unwrap_or_default();
             let tags = t.tags.join(", ");
             list.push_str(&format!(
                 "[{}] {name}{version} [{tags}] {}\n",
@@ -93,7 +94,11 @@ impl Catalog {
                 line.push(' ');
                 line.push_str(&t.skill);
             }
-            if let Some(help) = entry.and_then(|e| e.help.as_deref()) {
+            let help = match &t.help {
+                Some(metadata::Help::Fixed { text }) => Some(text.as_str()),
+                _ => entry.and_then(|e| e.help.as_deref()),
+            };
+            if let Some(help) = help {
                 let fence = "`"
                     .repeat(3.max(1 + help.split(|c| c != '`').map(str::len).max().unwrap_or(0)));
                 line.push_str(&format!("\n\n{fence}text\n{help}\n{fence}\n"));

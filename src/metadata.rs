@@ -21,6 +21,7 @@ fn nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<S
 const DAY: i64 = 86400;
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Probe {
     #[serde(skip_serializing_if = "Option::is_none")]
     command: Option<String>,
@@ -29,24 +30,40 @@ pub struct Probe {
 }
 
 #[derive(Serialize, Deserialize)]
-pub struct Version {
+#[serde(untagged)]
+pub enum Version {
+    Fixed(String),
+    Dynamic(VersionProbe),
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct VersionProbe {
     #[serde(flatten)]
     probe: Probe,
     pattern: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum Help {
+    Fixed { text: String },
     Args(#[serde(deserialize_with = "nonempty")] Vec<String>),
     Detailed(Probe),
 }
 
-impl Help {
-    fn parts(&self) -> (Option<&str>, &[String]) {
-        match self {
-            Self::Args(args) => (None, args),
-            Self::Detailed(p) => (p.command.as_deref(), &p.args),
+impl Tool {
+    fn version_probe(&self) -> Option<&VersionProbe> {
+        match self.version.as_ref()? {
+            Version::Dynamic(p) => Some(p),
+            Version::Fixed(_) => None,
+        }
+    }
+
+    fn help_probe(&self) -> Option<(Option<&str>, &[String])> {
+        match self.help.as_ref()? {
+            Help::Args(args) => Some((None, args)),
+            Help::Detailed(p) => Some((p.command.as_deref(), &p.args)),
+            Help::Fixed { .. } => None,
         }
     }
 }
@@ -99,13 +116,12 @@ impl Entry {
         let now = jiff::Timestamp::now().as_second();
         self.checked
             .is_none_or(|s| s > now || now.saturating_sub(s) >= DAY)
-            || (t.help.is_some() && self.help_due())
+            || (t.help_probe().is_some() && self.help_due())
     }
 
     fn record(&mut self, t: &Tool, version: bool, result: &Result<probe::Output>) {
         let pattern = version.then(|| {
-            t.version
-                .as_ref()
+            t.version_probe()
                 .unwrap()
                 .pattern
                 .as_deref()
@@ -132,7 +148,7 @@ impl Entry {
             self.help_error = error;
             self.help_checked = Some(jiff::Timestamp::now().as_second());
         }
-        if version || t.version.is_none() {
+        if version || t.version_probe().is_none() {
             self.checked = Some(jiff::Timestamp::now().as_second());
         }
     }
@@ -239,7 +255,7 @@ impl<'a> Registry<'a> {
         let entry = cache.tools.entry(name.to_owned()).or_default();
         update(entry);
         entry.signature = signature(t);
-        let pending = t.help.is_some() && entry.help_due();
+        let pending = t.help_probe().is_some() && entry.help_due();
         self.publish_skill(&mut cache, true).3?;
         Ok(pending)
     }
@@ -259,7 +275,7 @@ impl<'a> Registry<'a> {
 
     pub fn refresh(&self, name: &str, force: bool, help_only: bool) -> Result<()> {
         let t = self.data.tools.get(name).ok_or("Unknown command")?;
-        if t.version.is_none() && t.help.is_none() {
+        if t.version_probe().is_none() && t.help_probe().is_none() {
             return Ok(());
         }
         fs::create_dir_all(&self.root)?;
@@ -274,7 +290,7 @@ impl<'a> Registry<'a> {
             return Ok(());
         }
         let original = entry.clone();
-        if !help_only && let Some(v) = &t.version {
+        if !help_only && let Some(v) = t.version_probe() {
             entry.record(
                 t,
                 true,
@@ -288,10 +304,9 @@ impl<'a> Registry<'a> {
                 ),
             );
         }
-        if let Some(help) = &t.help
-            && (force || t.version.is_none() || entry.help_due())
+        if let Some((command, args)) = t.help_probe()
+            && (force || t.version_probe().is_none() || entry.help_due())
         {
-            let (command, args) = help.parts();
             entry.record(
                 t,
                 false,
@@ -318,15 +333,12 @@ impl<'a> Registry<'a> {
         // A separate diagnostic executable never owns the tool's arguments.
         let matches = |a: &&[String]| args.iter().eq(a.iter().map(std::ffi::OsStr::new));
         let v = t
-            .version
-            .as_ref()
+            .version_probe()
             .filter(|v| v.probe.command.is_none())
             .map(|v| v.probe.args.as_slice())
             .filter(matches);
         let help = t
-            .help
-            .as_ref()
-            .map(Help::parts)
+            .help_probe()
             .and_then(|(cmd, a)| cmd.is_none().then_some(a));
         if let Some(exact) = v.or_else(|| help.filter(matches)) {
             let output = probe::run(
@@ -343,7 +355,7 @@ impl<'a> Registry<'a> {
             }
             return Ok(output?.code);
         }
-        if (t.version.is_some() || t.help.is_some()) && entry.due(t) {
+        if (t.version_probe().is_some() || t.help_probe().is_some()) && entry.due(t) {
             self.start(name, false);
         }
         probe::invoke(self.data.logging, name, t, &args)
@@ -364,7 +376,10 @@ fn numeric_versions_and_invalid_patterns() {
     let mut e = Entry::default();
     e.record(&t, true, &output);
     assert_eq!(e.version.as_deref(), Some("1.2.3"));
-    t.version.as_mut().unwrap().pattern = Some("(".into());
+    let Some(Version::Dynamic(v)) = &mut t.version else {
+        unreachable!()
+    };
+    v.pattern = Some("(".into());
     e.record(&t, true, &output);
     assert_eq!(e.version, None);
     assert_eq!(e.error.as_deref(), Some("invalid pattern"));

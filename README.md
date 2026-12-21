@@ -42,6 +42,8 @@ The launcher generates `skills/<slug>/SKILL.md` beside the executable. Before us
 
 ## Optional versions and help
 
+For a fixed toolset, set `"version": "19.44.35230"` and `"help": {"text": "Compile: cl main.cpp\nLink: link main.obj"}` in the tool entry. The catalog shows the version and the skill includes both values. You can use either field independently. Even `chub --refresh` reads fixed values directly from the configuration. Update them when the toolset changes. Explicit `--help` and `--version` arguments still go to the program.
+
 Set `version.args` to the arguments that print a version. The first capture group of `pattern` selects the version from stdout or stderr. Without a pattern, the entire trimmed output must be a number or a dotted numeric version. Add `"help": ["--help"]` only for short, shareable help. CLI Hub includes that output verbatim in the skill. Choose arguments that are safe to run unattended.
 
 The first ordinary use of a configured tool starts a background check. Its next check runs on use after 24 hours or after changes to the command, fixed arguments, environment settings or probe definitions. Help follows version changes. Tools with help alone refresh it on the same daily schedule. Listing the catalog reads cached results.
