@@ -194,7 +194,9 @@ fn run() -> Result<i32> {
     }
     update::start(&exe, &data.update_path);
     if name == "--refresh" {
-        for target in data.tools.keys() {
+        let total = data.tools.len();
+        for (i, target) in data.tools.keys().enumerate() {
+            let _ = writeln!(std::io::stderr(), "[{}/{total}] {target}", i + 1);
             registry.refresh(target, true, false)?;
         }
     }
@@ -219,6 +221,9 @@ fn run() -> Result<i32> {
         match name {
             "" | "--refresh" => {
                 saved?;
+                if name == "--refresh" {
+                    let _ = writeln!(std::io::stderr(), "Refresh complete.");
+                }
                 println!(
                     "chub {VERSION}\n{INTRO}\n\
                      Prefix native commands with chub: chub NAME [ARGS...] (example: chub node --version)\n\

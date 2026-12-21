@@ -89,7 +89,11 @@ else console.log('run');
   save();
   const result=run(['--refresh']);
   assert.match(result.stdout,/a \(version: unknown\)/);
-  assert.equal(result.stderr,'');
+  assert.deepEqual(result.stderr.trimEnd().split(/\r?\n/),[
+    '[1/2] a','  Checking version...','  Version check failed','  Reading help...',
+    '[2/2] b','  Checking version...','Refresh complete.'
+  ]);
+  assert.equal(result.stdout,run([]).stdout);
   assert(read().tools.a.error);
   assert.equal(read().tools.b.version,'3.0');
   // Independent probes must not inherit the tool's fixed args or private env.
@@ -128,7 +132,7 @@ else console.log('run');
   const before = calls();
   assert.match(run([]).stdout,/fixed \(version: 19\.44\.35230\)/);
   assert(md().includes(fixed.help.text));
-  run(['--refresh']);
+  assert.match(run(['--refresh']).stderr,/Skipped \(no probes configured\)/);
   assert.deepEqual(calls(),before);
   assert.equal(run(['fixed','--help']).stdout,'short help\n');
   assert(md().includes(fixed.help.text));

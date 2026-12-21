@@ -6,6 +6,7 @@ use std::{
     env,
     ffi::OsString,
     fs::{self, File},
+    io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -274,14 +275,23 @@ impl<'a> Registry<'a> {
     }
 
     pub fn refresh(&self, name: &str, force: bool, help_only: bool) -> Result<()> {
+        let progress = |message: &str| {
+            if force {
+                let _ = writeln!(std::io::stderr(), "  {message}");
+            }
+        };
         let t = self.data.tools.get(name).ok_or("Unknown command")?;
         if t.version_probe().is_none() && t.help_probe().is_none() {
+            progress("Skipped (no probes configured)");
             return Ok(());
         }
         fs::create_dir_all(&self.root)?;
         let guard = lock(&self.root.join(format!("{}.lock", hash(name))))?;
         if force {
-            guard.lock()?;
+            if guard.try_lock().is_err() {
+                progress("Waiting for another refresh...");
+                guard.lock()?;
+            }
         } else {
             guard.try_lock()?;
         }
@@ -291,6 +301,7 @@ impl<'a> Registry<'a> {
         }
         let original = entry.clone();
         if !help_only && let Some(v) = t.version_probe() {
+            progress("Checking version...");
             entry.record(
                 t,
                 true,
@@ -303,15 +314,22 @@ impl<'a> Registry<'a> {
                     "version_probe",
                 ),
             );
+            if entry.error.is_some() {
+                progress("Version check failed");
+            }
         }
         if let Some((command, args)) = t.help_probe()
             && (force || t.version_probe().is_none() || entry.help_due())
         {
+            progress("Reading help...");
             entry.record(
                 t,
                 false,
                 &probe::run(self.data.logging, name, t, command, args, "help_probe"),
             );
+            if entry.help_error.is_some() {
+                progress("Help check failed");
+            }
         }
         // A live invocation that finished during a probe takes precedence.
         self.store(name, |current| {
