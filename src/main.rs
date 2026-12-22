@@ -214,47 +214,15 @@ fn candidates(program: &str) -> Vec<String> {
     }
 }
 
-fn search(program: &str, extra: &[String]) -> std::result::Result<Command, String> {
+fn search(program: &str, extra: &[String]) -> std::result::Result<PathBuf, String> {
     let path = Path::new(program);
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(program);
-    let mut reason = format!("Command {name:?} not found.");
+    let reason = format!("Command {name:?} not found.");
     if !path.is_absolute() && path.as_os_str() != name {
         return Err(reason);
     }
     let names = candidates(name);
-    let mut find = |dir: &Path| {
-        for candidate in &names {
-            let file = dir.join(candidate);
-            if !file.is_file() {
-                continue;
-            }
-            let alias = LAUNCH_ALIASES.iter().find(|a| {
-                cfg!(windows) && a.names.iter().any(|n| n.eq_ignore_ascii_case(candidate))
-            });
-            let Some(alias) = alias else {
-                return Some(Command::new(file));
-            };
-            let runner = dir.join(alias.runner);
-            let script = dir.join(alias.script);
-            if !runner.is_file() {
-                reason = format!(
-                    "Command {:?} not found (required by {name:?}).",
-                    alias.runner
-                );
-            } else if !script.is_file() {
-                reason = format!(
-                    "File {:?} not found (required by {name:?}).",
-                    script.file_name().unwrap()
-                );
-            } else {
-                let mut cmd = Command::new(runner);
-                cmd.arg(script);
-                return Some(cmd);
-            }
-            break;
-        }
-        None
-    };
+    let find = |dir: &Path| names.iter().map(|n| dir.join(n)).find(|p| p.is_file());
     if path.is_absolute() {
         return find(path.parent().ok_or("Missing program name")?).ok_or(reason);
     }
@@ -267,9 +235,21 @@ fn search(program: &str, extra: &[String]) -> std::result::Result<Command, Strin
 }
 
 fn run(program: &str, extra: &[String]) -> Result<Command> {
-    search(program, extra).map_err(|reason| {
-        format!("Currently unavailable. {reason} Check PATH and searchPath.").into()
-    })
+    let file = search(program, extra)
+        .map_err(|reason| format!("Currently unavailable. {reason} Check PATH and searchPath."))?;
+    let name = file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    if let Some(alias) = LAUNCH_ALIASES
+        .iter()
+        .find(|a| cfg!(windows) && a.names.iter().any(|n| n.eq_ignore_ascii_case(name)))
+    {
+        let mut cmd = Command::new(file.with_file_name(alias.runner));
+        cmd.arg(file.with_file_name(alias.script));
+        return Ok(cmd);
+    }
+    Ok(Command::new(file))
 }
 
 fn launch() -> Result<i32> {
