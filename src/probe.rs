@@ -1,4 +1,4 @@
-use super::{Result, Tool, command, log::Log};
+use super::{Result, Tool, log::Log, run as prepare};
 use std::{
     io::{self, IsTerminal, Read, Write},
     process::{Child, Stdio},
@@ -109,8 +109,14 @@ fn piped() -> bool {
 }
 
 pub fn invoke(enabled: bool, name: &str, t: &Tool, args: &[std::ffi::OsString]) -> Result<i32> {
-    let mut cmd = command(t, None)?;
-    cmd.args(args);
+    let mut cmd = prepare(&t.command, &t.search_path).inspect_err(|err| {
+        let mut cmd = std::process::Command::new(&t.command);
+        cmd.args(&t.args).args(args);
+        if let Some(log) = Log::start(enabled, name, &cmd, "command", false) {
+            log.finish(&Err(err.to_string().into()), false);
+        }
+    })?;
+    cmd.args(&t.args).args(args).envs(&t.env);
     let capture = enabled && piped();
     let log = Log::start(enabled, name, &cmd, "command", capture);
     let result = if capture && log.is_some() {
@@ -134,7 +140,10 @@ pub fn run(
     args: &[String],
     kind: &str,
 ) -> Result<Output> {
-    let mut cmd = command(t, diagnostic)?;
+    let mut cmd = prepare(diagnostic.unwrap_or(&t.command), &t.search_path)?;
+    if diagnostic.is_none() {
+        cmd.args(&t.args).envs(&t.env);
+    }
     cmd.args(args);
     let live = matches!(kind, "help" | "version");
     let capture = !live || piped();

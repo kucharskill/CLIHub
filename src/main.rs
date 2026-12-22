@@ -7,8 +7,8 @@ use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     env, fs,
-    io::Write,
-    path::Path,
+    io::{IsTerminal, Write},
+    path::{Path, PathBuf},
     process::{self, Command},
 };
 
@@ -23,6 +23,8 @@ const VERSION: &str = match option_env!("CHUB_VERSION") {
 #[derive(Deserialize)]
 struct Tool {
     command: String,
+    #[serde(default, rename = "searchPath")]
+    search_path: Vec<String>,
     #[serde(default)]
     args: Vec<String>,
     #[serde(default)]
@@ -70,7 +72,24 @@ impl Catalog {
     fn render(&self, slug: &str, date: &str, cache: &metadata::Cache) -> (String, String) {
         let mut groups = BTreeMap::<&str, Vec<String>>::new();
         let mut list = format!("Available commands ({})\n", self.tools.len());
+        let mut available = BTreeMap::new();
+        let color = std::io::stdout().is_terminal()
+            && env::var_os("NO_COLOR").is_none()
+            && env::var("TERM").as_deref() != Ok("dumb");
         for (i, (name, t)) in self.tools.iter().enumerate() {
+            let missing = !*available
+                .entry((&t.command, &t.search_path))
+                .or_insert_with(|| search(&t.command, &t.search_path).is_some());
+            let description = if missing {
+                format!("Currently unavailable. {}", t.description)
+            } else {
+                t.description.clone()
+            };
+            let (gray, reset) = if color && missing {
+                ("\x1b[90m", "\x1b[0m")
+            } else {
+                ("", "")
+            };
             let entry = cache.tools.get(name);
             let version = match &t.version {
                 Some(metadata::Version::Fixed(v)) => Some(v.as_str()),
@@ -85,11 +104,10 @@ impl Catalog {
             .unwrap_or_default();
             let tags = t.tags.join(", ");
             list.push_str(&format!(
-                "[{}] {name}{version} [{tags}] {}\n",
-                self.tools.len() - i,
-                t.description
+                "{gray}[{}] {name}{version} [{tags}] {description}{reset}\n",
+                self.tools.len() - i
             ));
-            let mut line = format!("- `chub {name}`{version} {}", t.description);
+            let mut line = format!("- `chub {name}`{version} {description}");
             if !t.skill.is_empty() {
                 line.push(' ');
                 line.push_str(&t.skill);
@@ -137,31 +155,84 @@ fn save_atomic(path: &Path, md: &str) -> Result<()> {
     Ok(())
 }
 
-fn command(t: &Tool, diagnostic: Option<&str>) -> Result<Command> {
-    let program = diagnostic.unwrap_or(&t.command);
-    let mut cmd =
-        if cfg!(windows) && matches!(program.to_ascii_lowercase().as_str(), "npx" | "npx.cmd") {
-            let paths = env::var_os("PATH").unwrap_or_default();
-            let dir = env::split_paths(&paths)
-                .find(|d| {
-                    d.is_absolute()
-                        && d.join("node.exe").is_file()
-                        && d.join("node_modules/npm/bin/npx-cli.js").is_file()
-                })
-                .ok_or("Cannot find Node.js with npm in PATH")?;
-            let mut c = Command::new(dir.join("node.exe"));
-            c.arg(dir.join("node_modules/npm/bin/npx-cli.js"));
-            c
-        } else {
-            Command::new(program)
-        };
-    if diagnostic.is_none() {
-        cmd.args(&t.args).envs(&t.env);
+fn extra_dir(value: &str) -> Option<PathBuf> {
+    if let Some((key, rest)) = value.strip_prefix('%').and_then(|v| v.split_once('%')) {
+        let mut path = env::var_os(key)?;
+        path.push(rest);
+        Some(path.into())
+    } else {
+        Some(value.into())
     }
-    Ok(cmd)
 }
 
-fn run() -> Result<i32> {
+fn search(program: &str, extra: &[String]) -> Option<PathBuf> {
+    let path = Path::new(program);
+    let absolute = path.is_absolute();
+    if !absolute && path.file_name()? != path.as_os_str() {
+        return None;
+    }
+    let exact = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            let extensions = env::var("PATHEXT").unwrap_or_default();
+            let extensions = if extensions.trim().is_empty() {
+                ".COM;.EXE;.BAT;.CMD"
+            } else {
+                &extensions
+            };
+            extensions.split(';').any(|item| {
+                item.trim()
+                    .strip_prefix('.')
+                    .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+            })
+        });
+    let npx = cfg!(windows) && matches!(program.to_ascii_lowercase().as_str(), "npx" | "npx.cmd");
+    let names = if npx && program.eq_ignore_ascii_case("npx") {
+        vec!["npx.cmd".to_owned(), "npx".to_owned()]
+    } else if cfg!(windows) && !exact && !npx {
+        vec![
+            format!("{program}.exe"),
+            format!("{program}.cmd"),
+            format!("{program}.bat"),
+            program.to_owned(),
+        ]
+    } else {
+        vec![program.to_owned()]
+    };
+    let paths = env::var_os("PATH").unwrap_or_default();
+    let dirs = env::split_paths(&paths).chain(extra.iter().filter_map(|s| extra_dir(s)));
+    let find = |dir: &Path| {
+        if npx
+            && (!dir.join("node.exe").is_file()
+                || !dir.join("node_modules/npm/bin/npx-cli.js").is_file())
+        {
+            return None;
+        }
+        names
+            .iter()
+            .map(|name| dir.join(name))
+            .find(|p| p.is_file())
+    };
+    if absolute {
+        return find(Path::new(""));
+    }
+    dirs.filter(|dir| dir.is_absolute())
+        .find_map(|dir| find(&dir))
+}
+
+fn run(program: &str, extra: &[String]) -> Result<Command> {
+    let file = search(program, extra)
+        .ok_or("Command currently unavailable. Check PATH and searchPath.")?;
+    if cfg!(windows) && matches!(program.to_ascii_lowercase().as_str(), "npx" | "npx.cmd") {
+        let mut cmd = Command::new(file.with_file_name("node.exe"));
+        cmd.arg(file.with_file_name("node_modules/npm/bin/npx-cli.js"));
+        return Ok(cmd);
+    }
+    Ok(Command::new(file))
+}
+
+fn launch() -> Result<i32> {
     let exe = env::current_exe()?;
     let dir = exe.parent().unwrap();
     let mut args = env::args_os().skip(1);
@@ -249,7 +320,7 @@ fn run() -> Result<i32> {
 }
 
 fn main() {
-    match run() {
+    match launch() {
         Ok(code) => process::exit(code),
         Err(e) => {
             eprintln!("chub: {e}");

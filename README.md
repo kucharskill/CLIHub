@@ -19,6 +19,7 @@ Edit `%LOCALAPPDATA%\Programs\CLIHub\chub.json`. This example registers one tool
   "tools": {
     "node": {
       "command": "node",
+      "searchPath": ["%ProgramFiles%/nodejs"],
       "version": { "args": ["--version"], "pattern": "^v(\\S+)" },
       "description": "Run JavaScript with Node.js.",
       "tags": ["development"],
@@ -28,11 +29,19 @@ Edit `%LOCALAPPDATA%\Programs\CLIHub\chub.json`. This example registers one tool
 }
 ```
 
-Use a program name or an absolute executable path. Optional `args` are fixed arguments placed before yours. Optional `env` sets environment variables for the child process. For `npx`, CLI Hub runs Node.js with npm's npx-cli.js directly. Only register commands and packages you trust.
+Use a program name or an absolute executable path. CLI Hub checks absolute directories on `PATH` first, then the optional `searchPath` directories in order. A directory can start with an environment variable such as `%ProgramFiles%`. Missing directories are skipped. Absolute program paths bypass the directory search. These settings leave your system `PATH` unchanged.
+
+On Windows, an extension listed in `PATHEXT` selects the exact filename regardless of case. If `PATHEXT` is missing or empty, CLI Hub uses `.COM;.EXE;.BAT;.CMD`. For names without a recognized extension, it tries `.exe`, `.cmd`, `.bat`, then the supplied name in each directory. For example, `tool.v2` can resolve to `tool.v2.cmd`. Script files that need an interpreter still require an explicit command such as `node`.
+
+For `npx`, CLI Hub looks for `npx.cmd` or `npx` alongside `node.exe` and `node_modules/npm/bin/npx-cli.js`, then runs the script with Node.js. Only register trusted programs and directories.
+
+Optional `args` are fixed arguments placed before yours. Optional `env` sets environment variables for the child process.
 
 Run `chub NAME` followed by the program's usual arguments. It inherits the current directory and standard streams. CLI Hub returns its exit code.
 
 ## Catalog
+
+Each launch checks for the configured programs without running them. Missing programs appear as `Currently unavailable.` in the catalog and skill. The terminal also shows them in gray unless `NO_COLOR` is set. This check covers the launcher executable for package runners such as `npx` and `uvx`. Package availability and account access are checked when you run the tool.
 
 Run `chub --skill-path` to locate the generated Markdown catalog. If you cannot access that path, use `chub --skill` to read it or `chub --skill > SKILL.md` to save a copy. Update the installed copy whenever the `Skill updated (UTC)` timestamp changes.
 

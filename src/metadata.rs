@@ -92,7 +92,12 @@ fn hash(data: impl AsRef<[u8]>) -> String {
 }
 
 fn signature(t: &Tool) -> String {
-    hash(serde_json::to_vec(&(&t.command, &t.args, &t.env, &t.version, &t.help)).unwrap())
+    let mut bytes =
+        serde_json::to_vec(&(&t.command, &t.args, &t.env, &t.version, &t.help)).unwrap();
+    if !t.search_path.is_empty() {
+        bytes.extend(serde_json::to_vec(&t.search_path).unwrap());
+    }
+    hash(bytes)
 }
 
 fn lock(path: &Path) -> Result<File> {
