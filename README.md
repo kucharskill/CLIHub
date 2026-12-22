@@ -33,7 +33,7 @@ Use a program name or an absolute executable path. CLI Hub checks absolute direc
 
 On Windows, an extension listed in `PATHEXT` selects the exact filename regardless of case. If `PATHEXT` is missing or empty, CLI Hub uses `.COM;.EXE;.BAT;.CMD`. For names without a recognized extension, it tries `.exe`, `.cmd`, `.bat`, then the supplied name in each directory. For example, `tool.v2` can resolve to `tool.v2.cmd`. Script files that need an interpreter still require an explicit command such as `node`.
 
-On Windows, CLI Hub recognizes `npm` and `npx` with or without a `.cmd` or `.bat` suffix. It runs the corresponding `npm-cli.js` or `npx-cli.js` under `node_modules/npm/bin` with `node.exe` from the same installation. The first matching command determines the installation. Windows reports a missing executable and Node.js reports a missing script at launch. Only register trusted programs and directories.
+On Windows, the built-in aliases `npm` and `npx` also accept the suffixes `.cmd` and `.bat`. CLI Hub searches for `node.exe` directly and reports a missing runtime under the alias name. No wrapper file is required. At launch, Node.js runs the corresponding script under `node_modules/npm/bin` beside the executable and reports any missing script. Only register trusted programs and directories.
 
 Optional `args` are fixed arguments placed before yours. Optional `env` sets environment variables for the child process.
 

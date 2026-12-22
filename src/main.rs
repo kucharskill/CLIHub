@@ -214,15 +214,28 @@ fn candidates(program: &str) -> Vec<String> {
     }
 }
 
-fn search(program: &str, extra: &[String]) -> std::result::Result<PathBuf, String> {
+fn search(
+    program: &str,
+    extra: &[String],
+) -> std::result::Result<(PathBuf, Option<&'static LaunchAlias>), String> {
     let path = Path::new(program);
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(program);
-    let reason = format!("Command {name:?} not found.");
+    let alias = LAUNCH_ALIASES
+        .iter()
+        .find(|a| cfg!(windows) && a.names.iter().any(|n| n.eq_ignore_ascii_case(name)));
+    let label = alias.map_or(name, |a| a.names[0]);
+    let reason = format!("Command {label:?} not found.");
     if !path.is_absolute() && path.as_os_str() != name {
         return Err(reason);
     }
-    let names = candidates(name);
-    let find = |dir: &Path| names.iter().map(|n| dir.join(n)).find(|p| p.is_file());
+    let names = alias.map_or_else(|| candidates(name), |a| vec![a.runner.to_owned()]);
+    let find = |dir: &Path| {
+        names
+            .iter()
+            .map(|n| dir.join(n))
+            .find(|p| p.is_file())
+            .map(|file| (file, alias))
+    };
     if path.is_absolute() {
         return find(path.parent().ok_or("Missing program name")?).ok_or(reason);
     }
@@ -235,21 +248,13 @@ fn search(program: &str, extra: &[String]) -> std::result::Result<PathBuf, Strin
 }
 
 fn run(program: &str, extra: &[String]) -> Result<Command> {
-    let file = search(program, extra)
+    let (file, alias) = search(program, extra)
         .map_err(|reason| format!("Currently unavailable. {reason} Check PATH and searchPath."))?;
-    let name = file
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default();
-    if let Some(alias) = LAUNCH_ALIASES
-        .iter()
-        .find(|a| cfg!(windows) && a.names.iter().any(|n| n.eq_ignore_ascii_case(name)))
-    {
-        let mut cmd = Command::new(file.with_file_name(alias.runner));
+    let mut cmd = Command::new(&file);
+    if let Some(alias) = alias {
         cmd.arg(file.with_file_name(alias.script));
-        return Ok(cmd);
     }
-    Ok(Command::new(file))
+    Ok(cmd)
 }
 
 fn launch() -> Result<i32> {
