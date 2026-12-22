@@ -33,7 +33,20 @@ Use a program name or an absolute executable path. CLI Hub checks absolute direc
 
 On Windows, an extension listed in `PATHEXT` selects the exact filename regardless of case. If `PATHEXT` is missing or empty, CLI Hub uses `.COM;.EXE;.BAT;.CMD`. For names without a recognized extension, it tries `.exe`, `.cmd`, `.bat`, then the supplied name in each directory. For example, `tool.v2` can resolve to `tool.v2.cmd`. Script files that need an interpreter still require an explicit command such as `node`.
 
-On Windows, the built-in aliases `npm` and `npx` also accept the suffixes `.cmd` and `.bat`. CLI Hub searches for `node.exe` directly and reports a missing runtime under the alias name. No wrapper file is required. At launch, Node.js runs the corresponding script under `node_modules/npm/bin` beside the executable and reports any missing script. Only register trusted programs and directories.
+A `command` can name another registered tool. For example, add these entries alongside `node` in `tools`.
+
+```json
+{
+  "npx": { "command": "node", "args": ["{commandDir}/node_modules/npm/bin/npx-cli.js"], "description": "Run npm packages." },
+  "ffmpeg": { "command": "npx", "args": ["-y", "--prefer-online", "mcp-ffmpeg-runtime@latest", "ffmpeg"], "description": "Convert audio and video." }
+}
+```
+
+`chub ffmpeg -version` starts Node.js directly with the npx script, the FFmpeg package arguments and then `-version`. The prefix `{commandDir}/` in fixed arguments points to the executable directory. CLI Hub checks only the executable. The runtime reports missing scripts when launched.
+
+References match exact catalog keys. A self-reference or an unregistered name selects a native command. Cycles between entries disable the affected commands. The requested tool takes precedence for environment overrides and extra search directories. Only register trusted programs and directories.
+
+Existing installations using the former built-in npm and npx aliases should add the entry above for `npx` and use the same pattern with `npm-cli.js` for `npm`. The installer preserves existing catalogs.
 
 Optional `args` are fixed arguments placed before yours. Optional `env` sets environment variables for the child process.
 

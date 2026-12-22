@@ -91,11 +91,38 @@ fn hash(data: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 
-fn signature(t: &Tool) -> String {
+fn signature(data: &Catalog, name: &str, t: &Tool) -> String {
     let mut bytes =
         serde_json::to_vec(&(&t.command, &t.args, &t.env, &t.version, &t.help)).unwrap();
     if !t.search_path.is_empty() {
         bytes.extend(serde_json::to_vec(&t.search_path).unwrap());
+    }
+    for (program, skip) in [
+        (Some(name), 1),
+        (
+            t.version_probe().and_then(|v| v.probe.command.as_deref()),
+            0,
+        ),
+        (t.help_probe().and_then(|(cmd, _)| cmd), 0),
+    ] {
+        if let Some(program) = program {
+            match data.chain(program) {
+                Ok(chain) => {
+                    for step in chain.steps.iter().skip(skip) {
+                        bytes.extend(
+                            serde_json::to_vec(&(
+                                &step.command,
+                                &step.args,
+                                &step.env,
+                                &step.search_path,
+                            ))
+                            .unwrap(),
+                        );
+                    }
+                }
+                Err(err) => bytes.extend(err.as_bytes()),
+            }
+        }
     }
     hash(bytes)
 }
@@ -199,7 +226,7 @@ impl<'a> Registry<'a> {
             self.data
                 .tools
                 .get(n)
-                .is_some_and(|t| signature(t) == e.signature)
+                .is_some_and(|t| signature(self.data, n, t) == e.signature)
         });
         Ok((cache, guard))
     }
@@ -260,7 +287,7 @@ impl<'a> Registry<'a> {
         let t = &self.data.tools[name];
         let entry = cache.tools.entry(name.to_owned()).or_default();
         update(entry);
-        entry.signature = signature(t);
+        entry.signature = signature(self.data, name, t);
         let pending = t.help_probe().is_some() && entry.help_due();
         self.publish_skill(&mut cache, true).3?;
         Ok(pending)
@@ -311,9 +338,8 @@ impl<'a> Registry<'a> {
                 t,
                 true,
                 &probe::run(
-                    self.data.logging,
+                    self.data,
                     name,
-                    t,
                     v.probe.command.as_deref(),
                     &v.probe.args,
                     "version_probe",
@@ -330,7 +356,7 @@ impl<'a> Registry<'a> {
             entry.record(
                 t,
                 false,
-                &probe::run(self.data.logging, name, t, command, args, "help_probe"),
+                &probe::run(self.data, name, command, args, "help_probe"),
             );
             if entry.help_error.is_some() {
                 progress("Help check failed");
@@ -365,9 +391,8 @@ impl<'a> Registry<'a> {
             .and_then(|(cmd, a)| cmd.is_none().then_some(a));
         if let Some(exact) = v.or_else(|| help.filter(matches)) {
             let output = probe::run(
-                self.data.logging,
+                self.data,
                 name,
-                t,
                 None,
                 exact,
                 if v.is_some() { "version" } else { "help" },
@@ -381,7 +406,7 @@ impl<'a> Registry<'a> {
         if (t.version_probe().is_some() || t.help_probe().is_some()) && entry.due(t) {
             self.start(name, false);
         }
-        probe::invoke(self.data.logging, name, t, &args)
+        probe::invoke(self.data, name, t, &args)
     }
 }
 

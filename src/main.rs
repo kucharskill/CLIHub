@@ -77,10 +77,15 @@ impl Catalog {
             && env::var_os("NO_COLOR").is_none()
             && env::var("TERM").as_deref() != Ok("dumb");
         for (i, (name, t)) in self.tools.iter().enumerate() {
-            let reason = available
-                .entry((&t.command, &t.search_path))
-                .or_insert_with(|| search(&t.command, &t.search_path).err());
-            let description = if let Some(reason) = reason {
+            let reason = match self.chain(name) {
+                Err(err) => Some(err),
+                Ok(chain) => available
+                    .entry((chain.program, chain.extra))
+                    .or_insert_with_key(|(program, extra)| search(program, extra).err())
+                    .as_ref()
+                    .map(|err| chain_error(name, &chain.steps, err)),
+            };
+            let description = if let Some(reason) = &reason {
                 format!("Currently unavailable. {reason} {}", t.description)
             } else {
                 t.description.clone()
@@ -165,24 +170,72 @@ fn extra_dir(value: &str) -> Option<PathBuf> {
     }
 }
 
-struct LaunchAlias {
-    names: &'static [&'static str],
-    runner: &'static str,
-    script: &'static str,
+struct Chain<'a> {
+    program: &'a str,
+    steps: Vec<&'a Tool>,
+    extra: Vec<String>,
 }
 
-const LAUNCH_ALIASES: &[LaunchAlias] = &[
-    LaunchAlias {
-        names: &["npx", "npx.cmd", "npx.bat"],
-        runner: "node.exe",
-        script: "node_modules/npm/bin/npx-cli.js",
-    },
-    LaunchAlias {
-        names: &["npm", "npm.cmd", "npm.bat"],
-        runner: "node.exe",
-        script: "node_modules/npm/bin/npm-cli.js",
-    },
-];
+impl Catalog {
+    fn chain<'a>(&'a self, mut name: &'a str) -> std::result::Result<Chain<'a>, String> {
+        let mut steps = Vec::new();
+        let mut extra = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(t) = self.tools.get(name) {
+            if !seen.insert(name) {
+                return Err(format!("Circular command reference at {name:?}."));
+            }
+            steps.push(t);
+            extra.extend_from_slice(&t.search_path);
+            if name == t.command {
+                break;
+            }
+            name = &t.command;
+        }
+        Ok(Chain {
+            program: name,
+            steps,
+            extra,
+        })
+    }
+
+    fn run(&self, name: &str, diagnostic: Option<&str>) -> Result<Command> {
+        let mut chain = self.chain(diagnostic.unwrap_or(name))?;
+        if diagnostic.is_some() {
+            chain.extra.extend_from_slice(&self.tools[name].search_path);
+        }
+        let file = search(chain.program, &chain.extra).map_err(|reason| {
+            format!(
+                "Currently unavailable. {} Check PATH and searchPath.",
+                chain_error(diagnostic.unwrap_or(name), &chain.steps, &reason)
+            )
+        })?;
+        let mut cmd = Command::new(&file);
+        for step in chain.steps.iter().rev() {
+            cmd.envs(&step.env);
+            for arg in &step.args {
+                if let Some(rel) = arg.strip_prefix("{commandDir}/") {
+                    cmd.arg(file.with_file_name(rel));
+                } else {
+                    cmd.arg(arg);
+                }
+            }
+        }
+        Ok(cmd)
+    }
+}
+
+fn chain_error(name: &str, steps: &[&Tool], reason: &str) -> String {
+    if steps.len() < 2 {
+        return reason.to_owned();
+    }
+    let alias = if steps.len() == 2 {
+        name
+    } else {
+        &steps[0].command
+    };
+    format!("Command {alias:?} not found. {reason}")
+}
 
 fn candidates(program: &str) -> Vec<String> {
     let path = Path::new(program);
@@ -214,28 +267,15 @@ fn candidates(program: &str) -> Vec<String> {
     }
 }
 
-fn search(
-    program: &str,
-    extra: &[String],
-) -> std::result::Result<(PathBuf, Option<&'static LaunchAlias>), String> {
+fn search(program: &str, extra: &[String]) -> std::result::Result<PathBuf, String> {
     let path = Path::new(program);
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(program);
-    let alias = LAUNCH_ALIASES
-        .iter()
-        .find(|a| cfg!(windows) && a.names.iter().any(|n| n.eq_ignore_ascii_case(name)));
-    let label = alias.map_or(name, |a| a.names[0]);
-    let reason = format!("Command {label:?} not found.");
+    let reason = format!("Command {name:?} not found.");
     if !path.is_absolute() && path.as_os_str() != name {
         return Err(reason);
     }
-    let names = alias.map_or_else(|| candidates(name), |a| vec![a.runner.to_owned()]);
-    let find = |dir: &Path| {
-        names
-            .iter()
-            .map(|n| dir.join(n))
-            .find(|p| p.is_file())
-            .map(|file| (file, alias))
-    };
+    let names = candidates(name);
+    let find = |dir: &Path| names.iter().map(|n| dir.join(n)).find(|p| p.is_file());
     if path.is_absolute() {
         return find(path.parent().ok_or("Missing program name")?).ok_or(reason);
     }
@@ -245,16 +285,6 @@ fn search(
         .filter(|dir| dir.is_absolute())
         .find_map(|dir| find(&dir))
         .ok_or(reason)
-}
-
-fn run(program: &str, extra: &[String]) -> Result<Command> {
-    let (file, alias) = search(program, extra)
-        .map_err(|reason| format!("Currently unavailable. {reason} Check PATH and searchPath."))?;
-    let mut cmd = Command::new(&file);
-    if let Some(alias) = alias {
-        cmd.arg(file.with_file_name(alias.script));
-    }
-    Ok(cmd)
 }
 
 fn launch() -> Result<i32> {

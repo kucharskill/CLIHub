@@ -1,4 +1,4 @@
-use super::{Result, Tool, log::Log, run as prepare};
+use super::{Catalog, Result, Tool, log::Log};
 use std::{
     io::{self, IsTerminal, Read, Write},
     process::{Child, Stdio},
@@ -108,17 +108,17 @@ fn piped() -> bool {
     !io::stdin().is_terminal() && !io::stdout().is_terminal() && !io::stderr().is_terminal()
 }
 
-pub fn invoke(enabled: bool, name: &str, t: &Tool, args: &[std::ffi::OsString]) -> Result<i32> {
-    let mut cmd = prepare(&t.command, &t.search_path).inspect_err(|err| {
+pub fn invoke(data: &Catalog, name: &str, t: &Tool, args: &[std::ffi::OsString]) -> Result<i32> {
+    let mut cmd = data.run(name, None).inspect_err(|err| {
         let mut cmd = std::process::Command::new(&t.command);
         cmd.args(&t.args).args(args);
-        if let Some(log) = Log::start(enabled, name, &cmd, "command", false) {
+        if let Some(log) = Log::start(data.logging, name, &cmd, "command", false) {
             log.finish(&Err(err.to_string().into()), false);
         }
     })?;
-    cmd.args(&t.args).args(args).envs(&t.env);
-    let capture = enabled && piped();
-    let log = Log::start(enabled, name, &cmd, "command", capture);
+    cmd.args(args);
+    let capture = data.logging && piped();
+    let log = Log::start(data.logging, name, &cmd, "command", capture);
     let result = if capture && log.is_some() {
         execute(cmd, true, false, log.clone()).map(|out| out.code)
     } else {
@@ -133,21 +133,17 @@ pub fn invoke(enabled: bool, name: &str, t: &Tool, args: &[std::ffi::OsString]) 
 }
 
 pub fn run(
-    enabled: bool,
+    data: &Catalog,
     name: &str,
-    t: &Tool,
     diagnostic: Option<&str>,
     args: &[String],
     kind: &str,
 ) -> Result<Output> {
-    let mut cmd = prepare(diagnostic.unwrap_or(&t.command), &t.search_path)?;
-    if diagnostic.is_none() {
-        cmd.args(&t.args).envs(&t.env);
-    }
+    let mut cmd = data.run(name, diagnostic)?;
     cmd.args(args);
     let live = matches!(kind, "help" | "version");
     let capture = !live || piped();
-    let log = Log::start(enabled, name, &cmd, kind, capture);
+    let log = Log::start(data.logging, name, &cmd, kind, capture);
     let result = execute(cmd, live, true, log.clone().filter(|_| capture));
     if let Some(log) = log {
         log.finish(

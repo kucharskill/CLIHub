@@ -34,6 +34,8 @@ try {
   "skill": { "slug": "cli-hub" },
   "tools": {
     "node": { "command": "node", "description": "Run JavaScript with Node.js.", "tags": ["development"] },
+    "npm": { "command": "node", "args": ["{commandDir}/node_modules/npm/bin/npm-cli.js"], "description": "Manage Node.js packages and run project scripts.", "tags": ["development"] },
+    "npx": { "command": "node", "args": ["{commandDir}/node_modules/npm/bin/npx-cli.js"], "description": "Run commands from npm packages.", "tags": ["development"] },
     "ffmpeg": {
       "command": "npx",
       "args": ["-y", "--prefer-online", "mcp-ffmpeg-runtime@latest", "ffmpeg"],

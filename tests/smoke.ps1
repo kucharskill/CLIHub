@@ -16,7 +16,7 @@ try {
     Assert-Check ((Get-FileHash $config).Hash -eq $before) 'Registry overwritten'
     $lines = & $exe
     $list = $lines -join "`n"
-    Assert-Check ($list.Contains('[3] ffmpeg') -and $list.Contains('[1] probe')) 'Inventory'
+    Assert-Check ($list.Contains('[5] ffmpeg') -and $list.Contains('[1] probe')) 'Inventory'
     $path = & $exe --skill-path
     $t = (Get-Item $path).LastWriteTimeUtc
     $md = Get-Content $path -Raw

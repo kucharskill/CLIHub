@@ -196,35 +196,35 @@ else console.log('run');
   assert.equal(isolated(['pick']).stdout.trim(),'first');
   fs.unlinkSync(path.join(first,'pick.cmd'));
   assert.equal(isolated(['pick']).stdout.trim(),'fallback');
-  const script=path.join(dir,'node_modules/npm/bin/npx-cli.js');
-  fs.mkdirSync(path.dirname(script),{recursive:true});
-  fs.writeFileSync(script,'console.log(process.argv[2])');
-  fs.writeFileSync(path.join(dir,'npx.cmd'),'@exit /b 99');
-  assert.match(isolated([]).stdout,/Command "npx" not found/);
-  assert.match(isolated(['npm']).stderr,/Command "npx" not found/);
-  assert.match(isolated(['--skill']).stdout,/Command "npx" not found/);
-  fs.copyFileSync(process.execPath,path.join(dir,'node.exe'));
-  assert.equal(isolated(['npm','hello']).stdout.trim(),'hello');
-  fs.renameSync(path.join(dir,'npx.cmd'),path.join(dir,'npx'));
-  assert.equal(isolated(['npm','again']).stdout.trim(),'again');
-  fs.unlinkSync(path.join(dir,'npx'));
-  assert.equal(isolated(['npm','no-shim']).stdout.trim(),'no-shim');
-  const npmScript=path.join(path.dirname(script),'npm-cli.js');
-  cfg.tools.npm={...local,command:'npm',args:['fixed']};
+  const script=path.join(dir,'sample.js');
+  cfg.tools={
+    node:{...local,command:'node'},
+    runner:{command:'node',args:['{commandDir}/sample.js','base'],description:'Runner',env:{TEST_FLAG:'base'}},
+    item:{command:'runner',args:['fixed'],description:'Item',env:{TEST_FLAG:'item'}},
+    a:{command:'b',description:'Cycle A'},b:{command:'a',description:'Cycle B'}
+  };
   save();
-  assert.doesNotMatch(isolated([]).stdout,/npm .*Currently unavailable/);
-  assert.match(isolated(['npm']).stderr,/MODULE_NOT_FOUND/);
-  fs.writeFileSync(npmScript,'console.log(JSON.stringify(process.argv.slice(2)));process.exitCode=17');
-  for(const command of ['npm','NPM.bat','npm.cmd',path.join(dir,'npm.cmd')]){
-    cfg.tools.npm.command=command;
-    save();
-    const res=isolated(['npm','two words','a&b','--help']);
-    assert.equal(res.status,17,res.stderr);
-    assert.deepEqual(JSON.parse(res.stdout),['fixed','two words','a&b','--help']);
-  }
-  fs.unlinkSync(path.join(dir,'node.exe'));
-  assert.match(isolated([]).stdout,/Command "npm" not found/);
-  assert.match(isolated(['npm','--help']).stderr,/Command "npm" not found/);
+  assert.match(isolated([]).stdout,/Command "runner" not found/);
+  assert.match(isolated(['item']).stderr,/Command "runner" not found/);
+  assert.match(isolated(['--skill']).stdout,/Command "runner" not found/);
+  assert.match(isolated(['a']).stderr,/Circular command reference/);
+  assert.match(isolated([]).stdout,/b .*Currently unavailable. Circular command reference/);
+  fs.copyFileSync(process.execPath,path.join(dir,'node.exe'));
+  assert.doesNotMatch(isolated([]).stdout,/item .*Currently unavailable/);
+  assert.match(isolated(['item']).stderr,/MODULE_NOT_FOUND/);
+  fs.writeFileSync(script,'console.log(JSON.stringify([process.env.TEST_FLAG,...process.argv.slice(2)]));process.exitCode=17');
+  const res=isolated(['item','two words','a&b','--help','{commandDir}/input']);
+  assert.equal(res.status,17,res.stderr);
+  assert.deepEqual(JSON.parse(res.stdout),['item','base','fixed','two words','a&b','--help','{commandDir}/input']);
+  assert.deepEqual(JSON.parse(isolated(['runner']).stdout),['base','base']);
+  cfg.tools.item.version={args:['--version']};
+  fs.writeFileSync(script,'console.log("1.2.3")');
+  save();
+  assert.equal(isolated(['item','--version']).status,0);
+  assert.match(isolated([]).stdout,/item .*version: 1.2.3/);
+  cfg.tools.runner.args.push('changed');
+  save();
+  assert.match(isolated([]).stdout,/item .*version: unknown/);
   console.log('Metadata checks passed');
 }
 process.chdir(cwd);
