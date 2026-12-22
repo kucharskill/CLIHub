@@ -77,15 +77,15 @@ impl Catalog {
             && env::var_os("NO_COLOR").is_none()
             && env::var("TERM").as_deref() != Ok("dumb");
         for (i, (name, t)) in self.tools.iter().enumerate() {
-            let missing = !*available
+            let reason = available
                 .entry((&t.command, &t.search_path))
-                .or_insert_with(|| search(&t.command, &t.search_path).is_some());
-            let description = if missing {
-                format!("Currently unavailable. {}", t.description)
+                .or_insert_with(|| search(&t.command, &t.search_path).err());
+            let description = if let Some(reason) = reason {
+                format!("Currently unavailable. {reason} {}", t.description)
             } else {
                 t.description.clone()
             };
-            let (gray, reset) = if color && missing {
+            let (gray, reset) = if color && reason.is_some() {
                 ("\x1b[90m", "\x1b[0m")
             } else {
                 ("", "")
@@ -165,12 +165,27 @@ fn extra_dir(value: &str) -> Option<PathBuf> {
     }
 }
 
-fn search(program: &str, extra: &[String]) -> Option<PathBuf> {
+struct LaunchAlias {
+    names: &'static [&'static str],
+    runner: &'static str,
+    script: &'static str,
+}
+
+const LAUNCH_ALIASES: &[LaunchAlias] = &[
+    LaunchAlias {
+        names: &["npx", "npx.cmd", "npx.bat"],
+        runner: "node.exe",
+        script: "node_modules/npm/bin/npx-cli.js",
+    },
+    LaunchAlias {
+        names: &["npm", "npm.cmd", "npm.bat"],
+        runner: "node.exe",
+        script: "node_modules/npm/bin/npm-cli.js",
+    },
+];
+
+fn candidates(program: &str) -> Vec<String> {
     let path = Path::new(program);
-    let absolute = path.is_absolute();
-    if !absolute && path.file_name()? != path.as_os_str() {
-        return None;
-    }
     let exact = path
         .extension()
         .and_then(|e| e.to_str())
@@ -187,10 +202,7 @@ fn search(program: &str, extra: &[String]) -> Option<PathBuf> {
                     .is_some_and(|e| e.eq_ignore_ascii_case(ext))
             })
         });
-    let npx = cfg!(windows) && matches!(program.to_ascii_lowercase().as_str(), "npx" | "npx.cmd");
-    let names = if npx && program.eq_ignore_ascii_case("npx") {
-        vec!["npx.cmd".to_owned(), "npx".to_owned()]
-    } else if cfg!(windows) && !exact && !npx {
+    if cfg!(windows) && !exact {
         vec![
             format!("{program}.exe"),
             format!("{program}.cmd"),
@@ -199,37 +211,65 @@ fn search(program: &str, extra: &[String]) -> Option<PathBuf> {
         ]
     } else {
         vec![program.to_owned()]
-    };
-    let paths = env::var_os("PATH").unwrap_or_default();
-    let dirs = env::split_paths(&paths).chain(extra.iter().filter_map(|s| extra_dir(s)));
-    let find = |dir: &Path| {
-        if npx
-            && (!dir.join("node.exe").is_file()
-                || !dir.join("node_modules/npm/bin/npx-cli.js").is_file())
-        {
-            return None;
-        }
-        names
-            .iter()
-            .map(|name| dir.join(name))
-            .find(|p| p.is_file())
-    };
-    if absolute {
-        return find(Path::new(""));
     }
-    dirs.filter(|dir| dir.is_absolute())
+}
+
+fn search(program: &str, extra: &[String]) -> std::result::Result<Command, String> {
+    let path = Path::new(program);
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(program);
+    let mut reason = format!("Command {name:?} not found.");
+    if !path.is_absolute() && path.as_os_str() != name {
+        return Err(reason);
+    }
+    let names = candidates(name);
+    let mut find = |dir: &Path| {
+        for candidate in &names {
+            let file = dir.join(candidate);
+            if !file.is_file() {
+                continue;
+            }
+            let alias = LAUNCH_ALIASES.iter().find(|a| {
+                cfg!(windows) && a.names.iter().any(|n| n.eq_ignore_ascii_case(candidate))
+            });
+            let Some(alias) = alias else {
+                return Some(Command::new(file));
+            };
+            let runner = dir.join(alias.runner);
+            let script = dir.join(alias.script);
+            if !runner.is_file() {
+                reason = format!(
+                    "Command {:?} not found (required by {name:?}).",
+                    alias.runner
+                );
+            } else if !script.is_file() {
+                reason = format!(
+                    "File {:?} not found (required by {name:?}).",
+                    script.file_name().unwrap()
+                );
+            } else {
+                let mut cmd = Command::new(runner);
+                cmd.arg(script);
+                return Some(cmd);
+            }
+            break;
+        }
+        None
+    };
+    if path.is_absolute() {
+        return find(path.parent().ok_or("Missing program name")?).ok_or(reason);
+    }
+    let paths = env::var_os("PATH").unwrap_or_default();
+    env::split_paths(&paths)
+        .chain(extra.iter().filter_map(|s| extra_dir(s)))
+        .filter(|dir| dir.is_absolute())
         .find_map(|dir| find(&dir))
+        .ok_or(reason)
 }
 
 fn run(program: &str, extra: &[String]) -> Result<Command> {
-    let file = search(program, extra)
-        .ok_or("Command currently unavailable. Check PATH and searchPath.")?;
-    if cfg!(windows) && matches!(program.to_ascii_lowercase().as_str(), "npx" | "npx.cmd") {
-        let mut cmd = Command::new(file.with_file_name("node.exe"));
-        cmd.arg(file.with_file_name("node_modules/npm/bin/npx-cli.js"));
-        return Ok(cmd);
-    }
-    Ok(Command::new(file))
+    search(program, extra).map_err(|reason| {
+        format!("Currently unavailable. {reason} Check PATH and searchPath.").into()
+    })
 }
 
 fn launch() -> Result<i32> {
