@@ -231,7 +231,7 @@ fn create(name: &str) -> Option<File> {
         return None;
     }
     let mut dir = env::temp_dir();
-    for part in ["chub", "logs", name] {
+    for part in [super::exe_name(), "logs", name] {
         dir.push(part);
         fs::create_dir_all(&dir).ok()?;
         let meta = dir.symlink_metadata().ok()?;
@@ -345,7 +345,7 @@ impl Log {
             streams: Default::default(),
         };
         state.emit(json!({
-            "event": "start", "source": "chub", "version": super::VERSION,
+            "event": "start", "source": super::exe_name(), "version": super::VERSION,
             "pid": process::id(), "ppid": parent(), "tool": name,
             "kind": kind, "capture": capture,
             "cwd": env::current_dir().ok().map(|p| p.to_string_lossy().into_owned()),

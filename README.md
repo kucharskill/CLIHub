@@ -60,7 +60,7 @@ Run `chub --skill-path` to locate the generated Markdown catalog. If you cannot 
 
 Commands are grouped by their first tag. Keep descriptions, tags and optional skill hints suitable for sharing. The catalog excludes environment variables and fixed arguments.
 
-The launcher generates `skills/<slug>/SKILL.md` beside the executable. Before using an installed copy, run `chub` without arguments and compare the `Skill updated (UTC)` timestamps. If they differ, replace the copy with the file listed under `Skill` and read it again. The timestamp changes when the skill content changes.
+The launcher checks `%TEMP%\chub\skills\SKILL.md` on each run and writes it only when missing or changed. Renaming `chub.exe` to `dev.exe` selects `dev.json` beside it and moves the location for generated files, logs and cache to `%TEMP%\dev`. Use `{exeName}` in descriptions, skill tips and help text for the current command name. The optional `skill.slug` overrides the generated skill name without changing the path. Copies with the same executable name share the generated skill path. Before using an installed copy, run `chub` without arguments and compare the `Skill updated (UTC)` timestamps. If they differ, replace the copy with the file listed under `Skill` and read it again. The timestamp changes when the skill content changes.
 
 ## Optional versions and help
 

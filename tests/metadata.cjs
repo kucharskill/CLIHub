@@ -56,7 +56,7 @@ else console.log('run');
   const calls=()=>fs.readFileSync(log,'utf8').trim().split('\n').filter(a=>a!=='work');
   assert.deepEqual(calls(),['--version','--help']);
   const root=path.join(cwd,'chub');
-  const file=path.join(root,fs.readdirSync(root)[0],'cache.json');
+  const file=path.join(root,fs.readdirSync(root).find(n=>/^[a-f0-9]{64}$/.test(n)),'cache.json');
   const read=()=>JSON.parse(fs.readFileSync(file));
   const old=read();
   assert.deepEqual(Object.keys(old.tools),['a']);

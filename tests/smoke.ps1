@@ -5,7 +5,9 @@ $bin = Join-Path $root 'target/release/chub.exe'
 $exe = Join-Path $stage chub.exe
 $config = Join-Path $stage chub.json
 function Assert-Check($ok,$msg) { if (!$ok) { throw $msg } }
+$oldTemp, $oldTmp = $env:TEMP, $env:TMP
 try {
+    $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Path "$stage/temp").FullName
     & "$root/install.ps1" -InstallDir $stage -Source $bin -NoPath
     $cfg = Get-Content $config -Raw | ConvertFrom-Json -AsHashtable
     $cfg.updatePath = "$stage/missing.exe"
@@ -21,8 +23,8 @@ try {
     $t = (Get-Item $path).LastWriteTimeUtc
     $md = Get-Content $path -Raw
     Assert-Check ($list.Contains('Available commands via chub NAME [ARGS...] (e.g. chub node --version)') -and !$list.Contains('Prefix native commands')) 'Native command example'
-    Assert-Check ($list.Contains('Keep your installed skill up to date') -and $list.Contains($path) -and $list.Contains('chub --skill')) 'Skill update guidance'
-    Assert-Check ($list.Contains('CLI Hub skill (all commands)') -and $list.IndexOf($path) -lt $list.IndexOf('Available commands') -and $list.Contains("chub --skill`n`nAvailable commands")) 'Global skill above the command list'
+    Assert-Check ($list.Contains('Keep your installed skill up to date') -and $list.Contains('%TEMP%\chub\skills\SKILL.md') -and $list.Contains('chub --skill')) 'Skill update guidance'
+    Assert-Check ($list.Contains('CLI Hub skill (all commands)') -and $list.IndexOf('%TEMP%') -lt $list.IndexOf('Available commands') -and $list.Contains("chub --skill`n`nAvailable commands")) 'Global skill above the command list'
     & $exe --skill > "$stage/export.md"
     Assert-Check ($LASTEXITCODE -eq 0 -and (Get-Content "$stage/export.md" -Raw).TrimEnd() -ceq $md.TrimEnd()) 'Exported skill'
     $version = $lines[0]
@@ -45,7 +47,7 @@ try {
     $cfg.tools.probe.description = 'Updated'
     $cfg | ConvertTo-Json -Depth 10 | Set-Content $config
     $new = & $exe --skill-path
-    Assert-Check ($new.Contains('another-hub') -and (Get-Content $new -Raw).Contains('Updated')) 'Changed slug'
+    Assert-Check ($new -eq $path -and (Get-Content $new -Raw).Contains("name: 'another-hub'") -and (Get-Content $new -Raw).Contains('Updated')) 'Changed slug'
     $beforeLocal = Get-Content $new -Raw
     Copy-Item $bin $cfg.updatePath
     $localList = (& $exe) -join "`n"
@@ -55,12 +57,14 @@ try {
     Remove-Item -LiteralPath $cfg.updatePath
     $standard = (& $exe --skill) -join "`n"
     Assert-Check (!$standard.Contains('CLI-HUB maintainer') -and !$standard.Contains($localStamp)) 'Missing local build'
-    $blocked = Join-Path $stage 'skills/blocked'
+    $blocked = Split-Path $new
+    Move-Item -LiteralPath $blocked -Destination "$blocked.saved"
     Set-Content $blocked 'not a directory'
     $cfg.skill.slug = 'blocked'
     $cfg | ConvertTo-Json -Depth 10 | Set-Content $config
     $shown = (& $exe --skill) -join "`n"
     Assert-Check ($LASTEXITCODE -eq 0 -and $shown.Contains("name: 'blocked'") -and $shown.Contains('chub --skill')) 'Skill without directory access'
+    Remove-Item -LiteralPath $blocked
     $cfg.skill.slug = 'another-hub'
     $cfg.updatePath = $bin
     $cfg | ConvertTo-Json -Depth 10 | Set-Content $config
@@ -70,12 +74,31 @@ try {
     Assert-Check ((Get-FileHash $exe).Hash -eq (Get-FileHash $bin).Hash) 'Running executable update'
     & $exe | Out-Null
     Assert-Check ($LASTEXITCODE -eq 0) 'Updated executable'
+    Assert-Check ($path -eq (Join-Path $env:TEMP 'chub/skills/SKILL.md') -and (Test-Path $path)) 'Recreated skill'
+    $dev = Join-Path $stage dev.exe
+    Copy-Item $bin $dev
+    $cfg.Remove('skill')
+    $cfg.logging = $true
+    $cfg.tools.probe.description = 'Use {exeName} probe'
+    $cfg.tools.probe.skill = 'Try {exeName} node'
+    $cfg | ConvertTo-Json -Depth 10 | Set-Content "$stage/dev.json"
+    $stream=[IO.File]::OpenWrite($dev)
+    try { $stream.Seek(0,'End') | Out-Null; $stream.WriteByte(1) } finally { $stream.Dispose() }
+    $catalog = (& $dev) -join "`n"
+    Assert-Check ($catalog.Contains('via dev NAME') -and $catalog.Contains('dev probe') -and !$catalog.Contains('chub')) 'Renamed catalog'
+    Assert-Check ((Get-FileHash $dev).Hash -eq (Get-FileHash $bin).Hash) 'Renamed local update'
+    $devPath = & $dev --skill-path
+    $devMd = Get-Content $devPath -Raw
+    Assert-Check ($devPath -eq (Join-Path $env:TEMP 'dev/skills/SKILL.md') -and $devMd.Contains("name: 'dev'") -and $devMd.Contains('Try dev node') -and $devMd.Contains('Use dev probe')) 'Renamed skill'
+    Assert-Check ((Test-Path "$env:TEMP/dev/logs/_dev/*.jsonl") -and (Test-Path "$env:TEMP/dev/*/cache.json")) 'Renamed logs and cache'
+    Assert-Check ((Get-Content $path -Raw).Contains("name: 'another-hub'")) 'Original skill intact'
     node "$PSScriptRoot/metadata.cjs"
     Assert-Check ($LASTEXITCODE -eq 0) 'Metadata tests'
     node "$PSScriptRoot/logging.cjs"
     Assert-Check ($LASTEXITCODE -eq 0) 'Logging tests'
     'Smoke tests passed'
 } finally {
+    $env:TEMP, $env:TMP = $oldTemp, $oldTmp
     Remove-Item Env:CHUB_TEST_EXE -ErrorAction SilentlyContinue
     if ((Test-Path $stage) -and (Resolve-Path $stage).Path.StartsWith((Join-Path $root '.tmp\smoke '))) {
         Remove-Item -LiteralPath $stage -Recurse -Force

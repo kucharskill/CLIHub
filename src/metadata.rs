@@ -198,14 +198,14 @@ pub struct Registry<'a> {
 
 impl<'a> Registry<'a> {
     pub fn new(data: &'a Catalog, exe: &'a Path, slug: &'a str, date: jiff::Timestamp) -> Self {
-        let dir = exe.parent().unwrap();
-        let root = env::temp_dir()
-            .join("chub")
-            .join(hash(dir.join("chub.json").as_os_str().as_encoded_bytes()));
+        let dir = env::temp_dir().join(super::exe_name());
+        let root = dir.join(hash(
+            exe.with_extension("json").as_os_str().as_encoded_bytes(),
+        ));
         Self {
             data,
             slug,
-            path: dir.join("skills").join(slug).join("SKILL.md"),
+            path: dir.join("skills").join("SKILL.md"),
             date,
             exe,
             root,
@@ -246,7 +246,7 @@ impl<'a> Registry<'a> {
     ) -> (String, String, String, Result<()>) {
         const STAMP: &str = "{{skill_updated}}";
         let (list, template) = self.data.render(self.slug, STAMP, cache);
-        // Include template and local-mode changes even when chub.json is untouched.
+        // Include template and local-mode changes even when the registry is untouched.
         let fingerprint = hash(template.as_bytes());
         let changed = cache.skill_hash.as_ref() != Some(&fingerprint) || cache.updated.is_none();
         if changed {
@@ -280,7 +280,7 @@ impl<'a> Registry<'a> {
 
     fn store(&self, name: &str, update: impl FnOnce(&mut Entry)) -> Result<bool> {
         let (mut cache, _guard) = self.snapshot()?;
-        let modified = fs::metadata(self.exe.with_file_name("chub.json"))?.modified()?;
+        let modified = fs::metadata(self.exe.with_extension("json"))?.modified()?;
         if self.date != jiff::Timestamp::try_from(modified)? {
             return Err("Registry changed".into());
         }

@@ -78,10 +78,11 @@ pub fn start(exe: &Path, source: &serde_json::Value) {
     let Ok(_guard) = lock(exe) else { return };
     let dir = exe.parent().unwrap();
     if let Ok(files) = dir.read_dir() {
+        let prefix = format!("{}.exe.", exe.file_stem().unwrap().to_string_lossy());
         for f in files.flatten() {
             let n = f.file_name();
             if n.to_string_lossy()
-                .strip_prefix("chub.exe.")
+                .strip_prefix(&prefix)
                 .and_then(|v| v.strip_suffix(".old"))
                 .is_some_and(|id| id.parse::<u32>().is_ok())
             {

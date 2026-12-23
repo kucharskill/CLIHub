@@ -13,6 +13,16 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+fn exe_name() -> &'static str {
+    static NAME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        env::current_exe()
+            .ok()
+            .and_then(|path| path.file_stem()?.to_str().map(str::to_owned))
+            .unwrap_or_default()
+    });
+    &NAME
+}
+
 const INTRO: &str =
     "CLI Hub gives AI agents a curated, regularly updated selection of command-line tools.";
 const VERSION: &str = match option_env!("CHUB_VERSION") {
@@ -71,8 +81,9 @@ fn valid_slug(s: &str) -> bool {
 impl Catalog {
     fn render(&self, slug: &str, date: &str, cache: &metadata::Cache) -> (String, String) {
         let mut groups = BTreeMap::<&str, Vec<String>>::new();
-        let mut list = String::from(
-            "Available commands via chub NAME [ARGS...] (e.g. chub node --version)\n\n",
+        let launcher = exe_name();
+        let mut list = format!(
+            "Available commands via {launcher} NAME [ARGS...] (e.g. {launcher} node --version)\n\n",
         );
         let mut available = BTreeMap::new();
         let color = std::io::stdout().is_terminal()
@@ -97,6 +108,7 @@ impl Catalog {
             } else {
                 ("", "")
             };
+            let description = description.replace("{exeName}", launcher);
             let entry = cache.tools.get(name);
             let version = match &t.version {
                 Some(metadata::Version::Fixed(v)) => Some(v.as_str()),
@@ -107,19 +119,20 @@ impl Catalog {
             .unwrap_or_default();
             let tags = t.tags.join(", ");
             list.push_str(&format!(
-                "{gray}[{}] chub {name}{version} [{tags}] {description}{reset}\n",
+                "{gray}[{}] {launcher} {name}{version} [{tags}] {description}{reset}\n",
                 self.tools.len() - i
             ));
-            let mut line = format!("- `chub {name}`{version} {description}");
+            let mut line = format!("- `{launcher} {name}`{version} {description}");
             if !t.skill.is_empty() {
                 line.push(' ');
-                line.push_str(&t.skill);
+                line.push_str(&t.skill.replace("{exeName}", launcher));
             }
             let help = match &t.help {
                 Some(metadata::Help::Fixed { text }) => Some(text.as_str()),
                 _ => entry.and_then(|e| e.help.as_deref()),
             };
             if let Some(help) = help {
+                let help = help.replace("{exeName}", launcher);
                 let fence = "`"
                     .repeat(3.max(1 + help.split(|c| c != '`').map(str::len).max().unwrap_or(0)));
                 line.push_str(&format!("\n\n{fence}text\n{help}\n{fence}\n"));
@@ -130,10 +143,10 @@ impl Catalog {
                 .push(line);
         }
         let mut md = format!(
-            "---\nname: '{slug}'\ndescription: {INTRO} Use chub to find and run a local utility before searching PATH or installing software.\n---\n\n# CLI Hub\n\nchub {VERSION}\nSkill updated (UTC): {date}\n\n{INTRO}\n\n\
-             Before using this copy, run `chub` without arguments. Compare its `Skill updated (UTC)` value with the one above. If they differ, update your installed copy from the listed file or the Markdown printed by `chub --skill`. Read the updated instructions before continuing.\n\n\
+            "---\nname: '{slug}'\ndescription: {INTRO} Use {launcher} to find and run a local utility before searching PATH or installing software.\n---\n\n# CLI Hub\n\n{launcher} {VERSION}\nSkill updated (UTC): {date}\n\n{INTRO}\n\n\
+             Before using this copy, run `{launcher}` without arguments. Compare its `Skill updated (UTC)` value with the one above. If they differ, update your installed copy from the listed file or the Markdown printed by `{launcher} --skill`. Read the updated instructions before continuing.\n\n\
              Recommended addition to the global `AGENTS.md` file\n\n\
-             > When looking for a system command, run `chub` without arguments to check CLI Hub first. Run a listed tool with `chub NAME [ARGS...]`.\n\n\
+             > When looking for a system command, run `{launcher}` without arguments to check CLI Hub first. Run a listed tool with `{launcher} NAME [ARGS...]`.\n\n\
              Pass native arguments and check the exit code and expected output before reporting success.\n"
         );
         if update::local_source(&self.update_path).is_some() {
@@ -287,11 +300,14 @@ fn search(program: &str, extra: &[String]) -> std::result::Result<PathBuf, Strin
 
 fn launch() -> Result<i32> {
     let exe = env::current_exe()?;
-    let dir = exe.parent().unwrap();
+    let launcher = exe_name();
+    if launcher.trim_end_matches([' ', '.']).is_empty() {
+        return Err("Invalid executable name".into());
+    }
     let mut args = env::args_os().skip(1);
     let first = args.next().unwrap_or_default();
     let name = first.to_str().ok_or("Invalid command name")?;
-    let file = dir.join("chub.json");
+    let file = exe.with_extension("json");
     let input = fs::File::open(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let date = jiff::Timestamp::try_from(input.metadata()?.modified()?)?;
     let data: Catalog = serde_json::from_reader(input)?;
@@ -302,7 +318,13 @@ fn launch() -> Result<i32> {
         return Ok(0);
     }
 
-    let slug = data.skill.slug.as_deref().unwrap_or("cli-hub");
+    let default_slug = launcher
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let slug = data.skill.slug.as_deref().unwrap_or(&default_slug);
     if !valid_slug(slug) {
         return Err("Invalid skill.slug".into());
     }
@@ -332,7 +354,7 @@ fn launch() -> Result<i32> {
     let trace = if data.logging {
         log::Log::start(
             true,
-            "_chub",
+            &format!("_{launcher}"),
             Command::new(&exe).args(env::args_os().skip(1)),
             if builtin { "catalog" } else { "unknown" },
             false,
@@ -349,12 +371,11 @@ fn launch() -> Result<i32> {
                     let _ = writeln!(std::io::stderr(), "Refresh complete.");
                 }
                 println!(
-                    "chub {VERSION}\n{INTRO}\n\
+                    "{launcher} {VERSION}\n{INTRO}\n\
                      \nCLI Hub skill (all commands)\n\
                      Skill updated (UTC): {date}\n\
-                     Keep your installed skill up to date. When the timestamp changes, copy this file: {}\n\
-                     To read or save the skill without accessing that path, run chub --skill\n\n{}",
-                    path.display(),
+                     Keep your installed skill up to date. When the timestamp changes, copy this file: %TEMP%\\{launcher}\\skills\\SKILL.md\n\
+                     To read or save the skill without accessing that path, run {launcher} --skill\n\n{}",
                     list.trim_end_matches('\n')
                 );
             }
@@ -363,7 +384,11 @@ fn launch() -> Result<i32> {
                 saved?;
                 println!("{}", path.display());
             }
-            _ => return Err(format!("Unknown command {name}. Run chub to list commands.").into()),
+            _ => {
+                return Err(
+                    format!("Unknown command {name}. Run {launcher} to list commands.").into(),
+                );
+            }
         }
         Ok(0)
     })();
@@ -377,7 +402,7 @@ fn main() {
     match launch() {
         Ok(code) => process::exit(code),
         Err(e) => {
-            eprintln!("chub: {e}");
+            eprintln!("{}: {e}", exe_name());
             process::exit(1)
         }
     }
