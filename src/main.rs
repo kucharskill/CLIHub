@@ -353,10 +353,12 @@ fn launch() -> Result<i32> {
                 println!(
                     "chub {VERSION}\n{INTRO}\n\
                      Prefix native commands with chub: chub NAME [ARGS...] (example: chub node --version)\n\
-                     Skill updated (UTC): {date}\n{list}\
+                     \nCLI Hub skill (all commands)\n\
+                     Skill updated (UTC): {date}\n\
                      Keep your installed skill up to date. When the timestamp changes, copy this file: {}\n\
-                     To read or save the skill without accessing that path, run chub --skill",
-                    path.display()
+                     To read or save the skill without accessing that path, run chub --skill\n\n{}",
+                    path.display(),
+                    list.trim_end_matches('\n')
                 );
             }
             "--skill" => print!("{md}"),
