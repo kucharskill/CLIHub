@@ -108,7 +108,7 @@ fn signature(data: &Catalog, name: &str, t: &Tool) -> String {
         if let Some(program) = program {
             match data.chain(program) {
                 Ok(chain) => {
-                    for step in chain.steps.iter().skip(skip) {
+                    for (i, step) in chain.steps.iter().enumerate().skip(skip) {
                         bytes.extend(
                             serde_json::to_vec(&(
                                 &step.command,
@@ -118,6 +118,9 @@ fn signature(data: &Catalog, name: &str, t: &Tool) -> String {
                             ))
                             .unwrap(),
                         );
+                        if i > 0 && !step.alias_args.is_empty() {
+                            bytes.extend(serde_json::to_vec(&step.alias_args).unwrap());
+                        }
                     }
                 }
                 Err(err) => bytes.extend(err.as_bytes()),

@@ -37,12 +37,12 @@ A `command` can name another registered tool. For example, add these entries alo
 
 ```json
 {
-  "npx": { "command": "node", "args": ["{commandDir}/node_modules/npm/bin/npx-cli.js"], "description": "Run npm packages." },
+  "npx": { "command": "node", "args": ["{commandDir}/node_modules/npm/bin/npx-cli.js"], "aliasArgs": ["--loglevel=warn"], "description": "Run npm packages." },
   "ffmpeg": { "command": "npx", "args": ["-y", "--prefer-online", "mcp-ffmpeg-runtime@latest", "ffmpeg"], "description": "Convert audio and video." }
 }
 ```
 
-`chub ffmpeg -version` starts Node.js directly with the npx script, the FFmpeg package arguments and then `-version`. The prefix `{commandDir}/` in fixed arguments points to the executable directory. CLI Hub checks only the executable. The runtime reports missing scripts when launched.
+`chub ffmpeg -version` starts Node.js directly with the npx script, `--loglevel=warn`, the FFmpeg package arguments and then `-version`. CLI Hub appends `aliasArgs` after a tool’s fixed `args` only when another entry uses it as an intermediary. Direct calls such as `chub npx --version` skip `npx.aliasArgs`. The prefix `{commandDir}/` in fixed arguments points to the executable directory. CLI Hub checks only the executable. The runtime reports missing scripts when launched.
 
 References match exact catalog keys. A self-reference or an unregistered name selects a native command. Cycles between entries disable the affected commands. The requested tool takes precedence for environment overrides and extra search directories. Only register trusted programs and directories.
 

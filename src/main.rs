@@ -37,6 +37,8 @@ struct Tool {
     search_path: Vec<String>,
     #[serde(default)]
     args: Vec<String>,
+    #[serde(default, rename = "aliasArgs")]
+    alias_args: Vec<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
     description: String,
@@ -249,9 +251,14 @@ impl Catalog {
             )
         })?;
         let mut cmd = Command::new(&file);
-        for step in chain.steps.iter().rev() {
+        for (i, step) in chain.steps.iter().enumerate().rev() {
             cmd.envs(&step.env);
-            for arg in &step.args {
+            let extra = if i == 0 {
+                &[][..]
+            } else {
+                step.alias_args.as_slice()
+            };
+            for arg in step.args.iter().chain(extra) {
                 if let Some(rel) = arg.strip_prefix("{commandDir}/") {
                     cmd.arg(file.with_file_name(rel));
                 } else {
