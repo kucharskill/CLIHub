@@ -229,7 +229,9 @@ pub fn write(name: &str, out: &mut impl Write) -> io::Result<()> {
                 let tip = if success {
                     "Adapt these examples to the current task."
                 } else {
-                    "Learn from these errors before retrying."
+                    "CLI Hub automatically lists calls that returned a nonzero exit code or failed to start.\n\
+                     A command with valid syntax may fail in one project and work in another.\n\
+                     Learn from these errors before retrying."
                 };
                 writeln!(
                     out,

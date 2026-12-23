@@ -134,6 +134,8 @@ async function test(){
     fs.writeFileSync(path.join(folder('info'),'27_20300317000000.jsonl'),'{"event":"start"}\n{');
     const history=String(help('info').stdout);
     assert.match(history,/historical examples for AI agents, UTC/);
+    assert(history.includes('automatically lists calls that returned a nonzero exit code or failed to start.'));
+    assert(history.includes('A command with valid syntax may fail in one project and work in another.'));
     assert(history.includes('Learn from these errors before retrying.'));
     assert(history.includes('Adapt these examples to the current task.'));
     assert.equal(history.match(/exit: 0/g).length,10);
