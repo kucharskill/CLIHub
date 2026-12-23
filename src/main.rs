@@ -98,11 +98,7 @@ impl Catalog {
             let entry = cache.tools.get(name);
             let version = match &t.version {
                 Some(metadata::Version::Fixed(v)) => Some(v.as_str()),
-                Some(metadata::Version::Dynamic(_)) => Some(
-                    entry
-                        .and_then(|e| e.version.as_deref())
-                        .unwrap_or("unknown"),
-                ),
+                Some(metadata::Version::Dynamic(_)) => entry.and_then(|e| e.version.as_deref()),
                 None => None,
             }
             .map(|v| format!(" (version: {v})"))

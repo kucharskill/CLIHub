@@ -83,7 +83,7 @@ To run a separate diagnostic program, set `command` inside `version` or `help`. 
 
 Independent probes inherit the launcher's environment and use only their own arguments. Tool-specific environment overrides and fixed arguments stay with the tool. A user invocation with matching arguments still runs the original tool and does not supply the probe result.
 
-Run `chub --refresh` to check all configured tools immediately, including help. Each automatic probe has 15 seconds and a capture limit of 64 KiB per stream. A failed version check displays `unknown`. Check the per-installation cache under `%TEMP%\chub\<hash>\cache.json` for the last attempt and error.
+Run `chub --refresh` to check all configured tools immediately, including help. Each automatic probe has 15 seconds and a capture limit of 64 KiB per stream. The catalog and skill omit the version until a check succeeds. Check the per-installation cache under `%TEMP%\chub\<hash>\cache.json` for the last attempt and error.
 
 ## Local diagnostics
 

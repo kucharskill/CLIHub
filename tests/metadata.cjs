@@ -45,7 +45,8 @@ else console.log('run');
   save();
   fs.writeFileSync('version','1.2');
   const skill=run(['--skill-path']).stdout.trim();
-  assert.match(run([]).stdout,/a \(version: unknown\)/);
+  assert.match(run([]).stdout,/\] a \[\] fixture/);
+  assert.match(fs.readFileSync(skill,'utf8'),/`chub a` fixture/);
   assert(!fs.existsSync(log));
   const jobs=Array.from({length:5},()=>once(spawn(exe,['a','work'],{cwd,env}),'close'));
   for(const [code] of await Promise.all(jobs)) assert.equal(code,0);
@@ -88,7 +89,8 @@ else console.log('run');
   cfg.tools.a.version={args:['hang']};
   save();
   const result=run(['--refresh']);
-  assert.match(result.stdout,/a \(version: unknown\)/);
+  assert.match(result.stdout,/\] a \[\] fixture/);
+  assert.match(md(),/`chub a` fixture/);
   assert.deepEqual(result.stderr.trimEnd().split(/\r?\n/),[
     '[1/2] a','  Checking version...','  Version check failed','  Reading help...',
     '[2/2] b','  Checking version...','Refresh complete.'
@@ -224,7 +226,7 @@ else console.log('run');
   assert.match(isolated([]).stdout,/item .*version: 1.2.3/);
   cfg.tools.runner.args.push('changed');
   save();
-  assert.match(isolated([]).stdout,/item .*version: unknown/);
+  assert.match(isolated([]).stdout,/\] item \[\] Item/);
   console.log('Metadata checks passed');
 }
 process.chdir(cwd);
