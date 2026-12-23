@@ -79,8 +79,9 @@ try {
     Copy-Item $bin $dev
     $cfg.Remove('skill')
     $cfg.logging = $true
-    $cfg.tools.probe.description = 'Use {exeName} probe'
-    $cfg.tools.probe.skill = 'Try {exeName} node'
+    $cfg.tools.probe.description = 'Use {tool.command} ({tool.tags})'
+    $cfg.tools.probe.help = @{text='For {skill.slug} {process.version} [{tool.version}] {unknown}'}
+    $cfg.tools.probe.skill = 'Try {process.name} {tool.name}'
     $cfg | ConvertTo-Json -Depth 10 | Set-Content "$stage/dev.json"
     $stream=[IO.File]::OpenWrite($dev)
     try { $stream.Seek(0,'End') | Out-Null; $stream.WriteByte(1) } finally { $stream.Dispose() }
@@ -89,7 +90,8 @@ try {
     Assert-Check ((Get-FileHash $dev).Hash -eq (Get-FileHash $bin).Hash) 'Renamed local update'
     $devPath = & $dev --skill-path
     $devMd = Get-Content $devPath -Raw
-    Assert-Check ($devPath -eq (Join-Path $env:TEMP 'dev/skills/SKILL.md') -and $devMd.Contains("name: 'dev'") -and $devMd.Contains('Try dev node') -and $devMd.Contains('Use dev probe')) 'Renamed skill'
+    Assert-Check ($devPath -eq (Join-Path $env:TEMP 'dev/skills/SKILL.md') -and $devMd.Contains("name: 'dev'") -and $devMd.Contains('Try dev probe') -and $devMd.Contains('Use dev probe (test)')) 'Renamed skill'
+    Assert-Check ($devMd.Contains("For dev $($version.Substring(5)) [] {unknown}") -and $catalog.Contains('Use dev probe (test)')) 'Template fields'
     Assert-Check ((Test-Path "$env:TEMP/dev/logs/_dev/*.jsonl") -and (Test-Path "$env:TEMP/dev/*/cache.json")) 'Renamed logs and cache'
     Assert-Check ((Get-Content $path -Raw).Contains("name: 'another-hub'")) 'Original skill intact'
     node "$PSScriptRoot/metadata.cjs"

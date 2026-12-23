@@ -78,6 +78,25 @@ fn valid_slug(s: &str) -> bool {
             && s.as_bytes()[3].is_ascii_digit())
 }
 
+// Only scan the original text. Inserted values are always literal.
+fn render_text(text: &str, variables: &[(&str, &str)]) -> String {
+    let mut parts = text.split('{');
+    let mut output = String::with_capacity(text.len());
+    output.push_str(parts.next().unwrap_or_default());
+    for part in parts {
+        if let Some((key, tail)) = part.split_once('}')
+            && let Some((_, value)) = variables.iter().find(|(name, _)| *name == key)
+        {
+            output.push_str(value);
+            output.push_str(tail);
+        } else {
+            output.push('{');
+            output.push_str(part);
+        }
+    }
+    output
+}
+
 impl Catalog {
     fn render(&self, slug: &str, date: &str, cache: &metadata::Cache) -> (String, String) {
         let mut groups = BTreeMap::<&str, Vec<String>>::new();
@@ -98,41 +117,49 @@ impl Catalog {
                     .as_ref()
                     .map(|err| chain_error(name, &chain.steps, err)),
             };
-            let description = if let Some(reason) = &reason {
-                format!("Currently unavailable. {reason} {}", t.description)
-            } else {
-                t.description.clone()
-            };
             let (gray, reset) = if color && reason.is_some() {
                 ("\x1b[90m", "\x1b[0m")
             } else {
                 ("", "")
             };
-            let description = description.replace("{exeName}", launcher);
             let entry = cache.tools.get(name);
             let version = match &t.version {
                 Some(metadata::Version::Fixed(v)) => Some(v.as_str()),
                 Some(metadata::Version::Dynamic(_)) => entry.and_then(|e| e.version.as_deref()),
                 None => None,
-            }
-            .map(|v| format!(" ({v})"))
-            .unwrap_or_default();
+            };
             let tags = t.tags.join(", ");
+            let command = format!("{launcher} {name}");
+            let variables = [
+                ("process.name", launcher),
+                ("process.version", VERSION),
+                ("tool.name", name.as_str()),
+                ("tool.version", version.unwrap_or_default()),
+                ("tool.command", command.as_str()),
+                ("tool.tags", tags.as_str()),
+                ("skill.slug", slug),
+            ];
+            let description = render_text(&t.description, &variables);
+            let description = match reason {
+                Some(reason) => format!("Currently unavailable. {reason} {description}"),
+                None => description,
+            };
+            let version = version.map(|v| format!(" ({v})")).unwrap_or_default();
             list.push_str(&format!(
-                "{gray}[{}] {launcher} {name}{version} [{tags}] {description}{reset}\n",
+                "{gray}[{}] {command}{version} [{tags}] {description}{reset}\n",
                 self.tools.len() - i
             ));
-            let mut line = format!("- `{launcher} {name}`{version} {description}");
+            let mut line = format!("- `{command}`{version} {description}");
             if !t.skill.is_empty() {
                 line.push(' ');
-                line.push_str(&t.skill.replace("{exeName}", launcher));
+                line.push_str(&render_text(&t.skill, &variables));
             }
             let help = match &t.help {
                 Some(metadata::Help::Fixed { text }) => Some(text.as_str()),
                 _ => entry.and_then(|e| e.help.as_deref()),
             };
             if let Some(help) = help {
-                let help = help.replace("{exeName}", launcher);
+                let help = render_text(help, &variables);
                 let fence = "`"
                     .repeat(3.max(1 + help.split(|c| c != '`').map(str::len).max().unwrap_or(0)));
                 line.push_str(&format!("\n\n{fence}text\n{help}\n{fence}\n"));
@@ -422,4 +449,16 @@ fn skill_slug_is_one_safe_directory() {
         assert!(!valid_slug(s));
     }
     assert!(valid_slug("cli-hub"));
+}
+
+#[test]
+fn template_values_are_literal() {
+    let vars = [("tool.name", "{process.name}"), ("process.name", "dev")];
+    assert_eq!(
+        render_text(
+            r#"{"x":"{tool.name}{process.name}"} {env.PATH} {unclosed"#,
+            &vars
+        ),
+        r#"{"x":"{process.name}dev"} {env.PATH} {unclosed"#
+    );
 }
