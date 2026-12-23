@@ -71,7 +71,9 @@ fn valid_slug(s: &str) -> bool {
 impl Catalog {
     fn render(&self, slug: &str, date: &str, cache: &metadata::Cache) -> (String, String) {
         let mut groups = BTreeMap::<&str, Vec<String>>::new();
-        let mut list = format!("Available commands ({})\n", self.tools.len());
+        let mut list = String::from(
+            "Available commands via chub NAME [ARGS...] (e.g. chub node --version)\n\n",
+        );
         let mut available = BTreeMap::new();
         let color = std::io::stdout().is_terminal()
             && env::var_os("NO_COLOR").is_none()
@@ -101,11 +103,11 @@ impl Catalog {
                 Some(metadata::Version::Dynamic(_)) => entry.and_then(|e| e.version.as_deref()),
                 None => None,
             }
-            .map(|v| format!(" (version: {v})"))
+            .map(|v| format!(" ({v})"))
             .unwrap_or_default();
             let tags = t.tags.join(", ");
             list.push_str(&format!(
-                "{gray}[{}] {name}{version} [{tags}] {description}{reset}\n",
+                "{gray}[{}] chub {name}{version} [{tags}] {description}{reset}\n",
                 self.tools.len() - i
             ));
             let mut line = format!("- `chub {name}`{version} {description}");
@@ -348,7 +350,6 @@ fn launch() -> Result<i32> {
                 }
                 println!(
                     "chub {VERSION}\n{INTRO}\n\
-                     Prefix native commands with chub: chub NAME [ARGS...] (example: chub node --version)\n\
                      \nCLI Hub skill (all commands)\n\
                      Skill updated (UTC): {date}\n\
                      Keep your installed skill up to date. When the timestamp changes, copy this file: {}\n\

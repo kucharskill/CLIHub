@@ -16,11 +16,11 @@ try {
     Assert-Check ((Get-FileHash $config).Hash -eq $before) 'Registry overwritten'
     $lines = & $exe
     $list = $lines -join "`n"
-    Assert-Check ($list.Contains('[5] ffmpeg') -and $list.Contains('[1] probe')) 'Inventory'
+    Assert-Check ($list.Contains('[5] chub ffmpeg') -and $list.Contains('[1] chub probe')) 'Inventory'
     $path = & $exe --skill-path
     $t = (Get-Item $path).LastWriteTimeUtc
     $md = Get-Content $path -Raw
-    Assert-Check ($list.Contains('chub NAME [ARGS...]') -and $list.Contains('chub node --version') -and $list.IndexOf('chub NAME') -lt $list.IndexOf('Available commands')) 'Native command example'
+    Assert-Check ($list.Contains('Available commands via chub NAME [ARGS...] (e.g. chub node --version)') -and !$list.Contains('Prefix native commands')) 'Native command example'
     Assert-Check ($list.Contains('Keep your installed skill up to date') -and $list.Contains($path) -and $list.Contains('chub --skill')) 'Skill update guidance'
     Assert-Check ($list.Contains('CLI Hub skill (all commands)') -and $list.IndexOf($path) -lt $list.IndexOf('Available commands') -and $list.Contains("chub --skill`n`nAvailable commands")) 'Global skill above the command list'
     & $exe --skill > "$stage/export.md"
