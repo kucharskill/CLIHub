@@ -45,6 +45,18 @@ async function test(){
   assert.equal(spawnSync(exe,['echo','done'],options).status,0);
   assert(!fs.existsSync(folder('echo')));
   cfg.logging=true;save();
+  if(process.platform==='win32'){
+    const tail='echo   "done"  "" "two words" "żółć" a&b --versoin';
+    const raw=spawnSync(exe,[tail],{...options,argv0:'chub',windowsVerbatimArguments:true});
+    assert.equal(raw.status,0,String(raw.stderr));
+    const start=logs('echo').find(x=>x[0].pid===raw.pid)[0];
+    assert.equal(start.commandLine,'chub '+tail);
+    assert.deepEqual(start.args,['fixture.cjs','done','','two words','żółć','a&b','--versoin']);
+    for(const input of [['-p','never-write-value'],['never-write-env']]){
+      const call=spawnSync(exe,['echo','done',...input],options);
+      assert.equal(logs('echo').find(x=>x[0].pid===call.pid)[0].commandLine,'[redacted]');
+    }
+  }
   for(const input of [Buffer.from('hello 世界\n'),Buffer.alloc(1024*1024,65),Buffer.from([0,13,255,1]),Buffer.from('Authorization: Bearer never-write-output\n')]){
     const r=spawnSync(exe,['echo','echo','--token','never-write-arg','--password=never-write-pw'],{...options,input});
     assert.equal(r.status,17,String(r.error||r.stderr));
@@ -52,6 +64,7 @@ async function test(){
     assert.equal(String(r.stderr),'diagnostic\n');
     const rows=logs('echo').find(x=>x[0].pid===r.pid);
     const exit=rows.at(-1);
+    if(process.platform==='win32') assert.equal(rows[0].commandLine,'[redacted]');
     assert.equal(exit.code,17);
     assert.equal(rows[0].env.CHUB_TEST_SECRET,'[redacted]');
     assert.equal(rows[0].ppid,process.pid);

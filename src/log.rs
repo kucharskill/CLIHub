@@ -73,6 +73,35 @@ fn args(values: impl Iterator<Item = impl AsRef<OsStr>>) -> Vec<String> {
         .collect()
 }
 
+// The shell may already have expanded variables or consumed redirections.
+#[cfg(windows)]
+fn command_line(secrets: &[String]) -> Option<String> {
+    use windows_sys::Win32::System::Environment::GetCommandLineW;
+    // Windows owns this null-terminated buffer for the lifetime of the process.
+    let line = unsafe {
+        let ptr = GetCommandLineW();
+        if ptr.is_null() {
+            return None;
+        }
+        let mut len = 0;
+        while *ptr.add(len) != 0 {
+            len += 1;
+        }
+        String::from_utf16(std::slice::from_raw_parts(ptr, len)).ok()?
+    };
+    // Parsed arguments have no reliable byte offsets in the original spelling.
+    if sensitive(&line)
+        || env::args_os().skip(1).any(|arg| {
+            let arg = arg.to_string_lossy();
+            sensitive(&arg) || secrets.iter().any(|s| arg.contains(s))
+        })
+        || secrets.iter().any(|s| line.contains(s))
+    {
+        return Some(MASK.into());
+    }
+    Some(line)
+}
+
 type Environment = BTreeMap<String, String>;
 
 #[cfg(windows)]
@@ -305,6 +334,10 @@ impl Log {
                 *arg = MASK.to_owned();
             }
         }
+        #[cfg(windows)]
+        let command_line = command_line(&secrets);
+        #[cfg(not(windows))]
+        let command_line: Option<String> = None;
         let mut state = State {
             secrets,
             file: Some(file),
@@ -317,7 +350,7 @@ impl Log {
             "kind": kind, "capture": capture,
             "cwd": env::current_dir().ok().map(|p| p.to_string_lossy().into_owned()),
             "program": cmd.get_program().to_string_lossy(),
-            "args": argv, "env": environment
+            "commandLine": command_line, "args": argv, "env": environment
         }));
         Some(Self(Arc::new(Mutex::new(state))))
     }
