@@ -133,6 +133,9 @@ async function test(){
     record(26,'--token=never-write',1);
     fs.writeFileSync(path.join(folder('info'),'27_20300317000000.jsonl'),'{"event":"start"}\n{');
     const history=String(help('info').stdout);
+    assert.match(history,/historical examples for AI agents, UTC/);
+    assert(history.includes('Learn from these errors before retrying.'));
+    assert(history.includes('Adapt these examples to the current task.'));
     assert.equal(history.match(/exit: 0/g).length,10);
     assert.equal(history.match(/exit: 1/g).length,10);
     assert.equal(history.match(/case-23-end/g).length,1);
