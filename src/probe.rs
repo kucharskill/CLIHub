@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const LIMIT: usize = 64 * 1024;
+pub(super) const LIMIT: usize = 64 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct Output {

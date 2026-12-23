@@ -1,3 +1,4 @@
+mod history;
 mod log;
 mod metadata;
 mod probe;
@@ -99,12 +100,57 @@ fn render_text(text: &str, variables: &[(&str, &str)]) -> String {
     output
 }
 
+struct ToolText<'a> {
+    name: &'a str,
+    slug: &'a str,
+    version: Option<&'a str>,
+    command: String,
+    tags: String,
+}
+
+impl<'a> ToolText<'a> {
+    fn new(
+        tool: &'a Tool,
+        name: &'a str,
+        slug: &'a str,
+        entry: Option<&'a metadata::Entry>,
+    ) -> Self {
+        let version = match &tool.version {
+            Some(metadata::Version::Fixed(v)) => Some(v.as_str()),
+            Some(metadata::Version::Dynamic(_)) => entry.and_then(|e| e.version.as_deref()),
+            None => None,
+        };
+        Self {
+            name,
+            slug,
+            version,
+            command: format!("{} {name}", exe_name()),
+            tags: tool.tags.join(", "),
+        }
+    }
+
+    fn render(&self, value: &str) -> String {
+        render_text(
+            value,
+            &[
+                ("process.name", exe_name()),
+                ("process.version", VERSION),
+                ("tool.name", self.name),
+                ("tool.version", self.version.unwrap_or_default()),
+                ("tool.command", &self.command),
+                ("tool.tags", &self.tags),
+                ("skill.slug", self.slug),
+            ],
+        )
+    }
+}
+
 impl Catalog {
     fn render(&self, slug: &str, date: &str, cache: &metadata::Cache) -> (String, String) {
         let mut groups = BTreeMap::<&str, Vec<String>>::new();
         let launcher = exe_name();
         let mut list = format!(
-            "Available commands via {launcher} NAME [ARGS...] (e.g. {launcher} node --version)\n\n",
+            "Available commands via {launcher} NAME [ARGS...] (e.g. {launcher} node --version)\nRun {launcher} NAME --help for usage, agent tips and recent successful and failed calls when available.\n\n",
         );
         let mut available = BTreeMap::new();
         let color = std::io::stdout().is_terminal()
@@ -125,23 +171,11 @@ impl Catalog {
                 ("", "")
             };
             let entry = cache.tools.get(name);
-            let version = match &t.version {
-                Some(metadata::Version::Fixed(v)) => Some(v.as_str()),
-                Some(metadata::Version::Dynamic(_)) => entry.and_then(|e| e.version.as_deref()),
-                None => None,
-            };
-            let tags = t.tags.join(", ");
-            let command = format!("{launcher} {name}");
-            let variables = [
-                ("process.name", launcher),
-                ("process.version", VERSION),
-                ("tool.name", name.as_str()),
-                ("tool.version", version.unwrap_or_default()),
-                ("tool.command", command.as_str()),
-                ("tool.tags", tags.as_str()),
-                ("skill.slug", slug),
-            ];
-            let description = render_text(&t.description, &variables);
+            let text = ToolText::new(t, name, slug, entry);
+            let command = &text.command;
+            let tags = &text.tags;
+            let version = text.version;
+            let description = text.render(&t.description);
             let description = match reason {
                 Some(reason) => format!("Currently unavailable. {reason} {description}"),
                 None => description,
@@ -154,14 +188,14 @@ impl Catalog {
             let mut line = format!("- `{command}`{version} {description}");
             if !t.skill.is_empty() {
                 line.push(' ');
-                line.push_str(&render_text(&t.skill, &variables));
+                line.push_str(&text.render(&t.skill));
             }
             let help = match &t.help {
                 Some(metadata::Help::Fixed { text }) => Some(text.as_str()),
                 _ => entry.and_then(|e| e.help.as_deref()),
             };
             if let Some(help) = help {
-                let help = render_text(help, &variables);
+                let help = text.render(help);
                 let fence = "`"
                     .repeat(3.max(1 + help.split(|c| c != '`').map(str::len).max().unwrap_or(0)));
                 line.push_str(&format!("\n\n{fence}text\n{help}\n{fence}\n"));

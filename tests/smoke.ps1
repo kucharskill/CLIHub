@@ -19,6 +19,7 @@ try {
     $lines = & $exe
     $list = $lines -join "`n"
     Assert-Check ($list.Contains('[5] chub ffmpeg') -and $list.Contains('[1] chub probe')) 'Inventory'
+    Assert-Check ($list.Contains('chub NAME --help') -and $list.Contains('successful and failed calls')) 'Command help guidance'
     $path = & $exe --skill-path
     $t = (Get-Item $path).LastWriteTimeUtc
     $md = Get-Content $path -Raw

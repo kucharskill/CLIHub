@@ -108,6 +108,40 @@ async function test(){
   fs.writeFileSync(folder('blocked'),'unavailable');
   cfg.tools.blocked=tool;save();
   assert.equal(spawnSync(exe,['blocked','done'],options).stdout.toString().trim(),'done');
+  const help=(name)=>spawnSync(exe,[name,'--help'],options);
+  const info=help('info');
+  assert.equal(info.status,0);
+  assert.match(String(info.stdout),/^usage[\s\S]*Usage: chub info/);
+  assert.doesNotMatch(String(info.stdout),/Recent .* calls/);
+  const sub=spawnSync(exe,['echo','done','--help'],options);
+  assert.equal(String(sub.stdout),'done\n');
+  if(process.platform==='win32'){
+    const failed=spawnSync(exe,['echo','echo','--versoin'],options);
+    assert.equal(failed.status,17);
+    const output=String(help('echo').stdout);
+    assert.match(output,/Recent failed calls[\s\S]*exit: 17[\s\S]*--versoin\n    diagnostic/);
+    assert(output.includes('chub echo   "done"  "" "two words" "żółć" a&b --versoin'));
+    assert(!output.includes('never-write') && !output.includes('[redacted]'));
+    assert(!output.includes('fixture.cjs') && !output.includes('done --help'));
+    const record=(n,cmd,code)=>{
+      const start={event:'start',source:'chub',kind:'command',tool:'info',time:new Date(1900000000000+n*1000).toISOString(),commandLine:'chub info '+cmd};
+      const events=[start,{event:'stderr',text:'line1\nline1\nline2\nline4\nerror: test\n'},{event:'exit',code}];
+      fs.writeFileSync(path.join(folder('info'),n+'_20300317000000.jsonl'),events.map(e=>JSON.stringify(e)).join('\n'));
+    };
+    for(let i=0;i<24;i++) record(i,'case-'+i+'-end',i%2);
+    record(25,'case-23-end',1);
+    record(26,'--token=never-write',1);
+    fs.writeFileSync(path.join(folder('info'),'27_20300317000000.jsonl'),'{"event":"start"}\n{');
+    const history=String(help('info').stdout);
+    assert.equal(history.match(/exit: 0/g).length,10);
+    assert.equal(history.match(/exit: 1/g).length,10);
+    assert.equal(history.match(/case-23-end/g).length,1);
+    assert(history.indexOf('case-23-end')<history.indexOf('case-21-end'));
+    assert.match(history,/error: test\n    line1\n    line2/);
+    assert.doesNotMatch(history,/line4|case-3-end|never-write/);
+    cfg.logging=false;save();
+    assert.doesNotMatch(String(help('info').stdout),/Recent .* calls/);
+  }
   console.log('Logging checks passed');
 }
 test().catch(error=>{console.error(error);process.exitCode=1;});

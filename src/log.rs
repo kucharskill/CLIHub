@@ -14,7 +14,7 @@ use std::{
 const LIMIT: usize = 256 * 1024;
 const MASK: &str = "[redacted]";
 
-fn sensitive(text: &str) -> bool {
+pub(super) fn sensitive(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     [
         "password",
@@ -220,7 +220,7 @@ fn parent() -> Option<u32> {
     None
 }
 
-fn create(name: &str) -> Option<File> {
+pub(super) fn directory(name: &str, create: bool) -> Option<std::path::PathBuf> {
     if name.is_empty()
         || name.len() > 100
         || !name
@@ -233,7 +233,9 @@ fn create(name: &str) -> Option<File> {
     let mut dir = env::temp_dir();
     for part in [super::exe_name(), "logs", name] {
         dir.push(part);
-        fs::create_dir_all(&dir).ok()?;
+        if create {
+            fs::create_dir_all(&dir).ok()?;
+        }
         let meta = dir.symlink_metadata().ok()?;
         if !meta.is_dir() {
             return None;
@@ -243,6 +245,11 @@ fn create(name: &str) -> Option<File> {
             return None;
         }
     }
+    Some(dir)
+}
+
+fn create(name: &str) -> Option<File> {
+    let dir = directory(name, true)?;
     let base = format!(
         "{}_{}",
         process::id(),

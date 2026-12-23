@@ -374,6 +374,51 @@ impl<'a> Registry<'a> {
         Ok(())
     }
 
+    fn show_help(&self, name: &str, t: &Tool, entry: &Entry) -> Result<i32> {
+        let text = super::ToolText::new(t, name, self.slug, Some(entry));
+        let result = match &t.help {
+            Some(Help::Fixed { text: help }) => {
+                writeln!(std::io::stdout(), "{}", text.render(help))?;
+                Ok(0)
+            }
+            Some(_) => {
+                let (cmd, args) = t.help_probe().unwrap();
+                let output = probe::run(self.data, name, cmd, args, "help_probe");
+                let _ = self.store(name, |e| e.record(t, false, &output));
+                output.and_then(|out| {
+                    if out.stdout.len() > probe::LIMIT || out.stderr.len() > probe::LIMIT {
+                        return Err("Configured help exceeded 64 KiB per stream".into());
+                    }
+                    let mut stdout = std::io::stdout().lock();
+                    writeln!(
+                        stdout,
+                        "{}",
+                        text.render(&String::from_utf8_lossy(&out.stdout))
+                    )?;
+                    std::io::stderr().write_all(&out.stderr)?;
+                    Ok(out.code)
+                })
+            }
+            None => {
+                probe::run(self.data, name, None, &["--help".into()], "help").map(|out| out.code)
+            }
+        };
+        let mut out = std::io::stdout().lock();
+        writeln!(
+            out,
+            "\nAgent guidance (examples only, not exhaustive)\nUsage: {} [ARGS...]\n{}",
+            text.command,
+            text.render(&t.description)
+        )?;
+        if !t.skill.is_empty() {
+            writeln!(out, "{}", text.render(&t.skill))?;
+        }
+        if self.data.logging {
+            super::history::write(name, &mut out)?;
+        }
+        result
+    }
+
     pub fn invoke(
         &self,
         mut cache: Cache,
@@ -382,6 +427,9 @@ impl<'a> Registry<'a> {
         args: Vec<OsString>,
     ) -> Result<i32> {
         let entry = cache.tools.remove(name).unwrap_or_default();
+        if args.len() == 1 && args[0] == "--help" {
+            return self.show_help(name, t, &entry);
+        }
         // A separate diagnostic executable never owns the tool's arguments.
         let matches = |a: &&[String]| args.iter().eq(a.iter().map(std::ffi::OsStr::new));
         let v = t
