@@ -12,6 +12,7 @@ mod log;
 mod metadata;
 mod npx;
 mod probe;
+mod runtime_cache;
 mod update;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -86,11 +87,15 @@ fn launch() -> Result<i32> {
     }
     update::start(&exe, &data.update_path);
     if name == "--refresh" {
-        let total = data.tools.len();
-        for (i, target) in data.tools.keys().enumerate() {
-            let _ = writeln!(std::io::stderr(), "[{}/{total}] {target}", i + 1);
-            registry.refresh(target, true, false)?;
+        let target = args.next();
+        let selection = target
+            .as_ref()
+            .map(|t| t.to_str().ok_or("Invalid command name"))
+            .transpose()?;
+        if args.next().is_some() || selection.is_some_and(|n| !data.tools.contains_key(n)) {
+            return Err("Expected --refresh [NAME]".into());
         }
+        registry.refresh_selected(selection)?;
     }
     let (cache, date, list, md, saved) = registry.render();
     let builtin = matches!(name, "" | "--refresh" | "--skill" | "--skill-path");

@@ -28,7 +28,9 @@ fs.writeFileSync(npx, [
   'const args = process.argv.slice(2);',
   'if (!args.includes("-c")) { process.stdout.write(JSON.stringify(args)); process.exit(0) }',
   'require("node:assert/strict").deepEqual(args.slice(0,-2), ["--loglevel=warn","-y","--prefer-online","--package=@fixture/cli@latest"]);',
-  'console.log(' + JSON.stringify(bins.join(path.delimiter)) + ');'
+  'require("node:fs").appendFileSync("preparations","x");',
+  'if(process.env.TEST_OFFLINE)process.exit(1);',
+  'console.log(' + JSON.stringify(bins.join(path.delimiter)) + '+ ";" + process.env.PATH);'
 ].join('\n'));
 const flags = ['-y','--prefer-online',spec];
 const tools = {
@@ -44,3 +46,51 @@ for (const logging of [false,true]) {
   assert.deepEqual(JSON.parse(r.stderr),['fixed','next',...values]);
   assert.deepEqual(JSON.parse(run(['npx',...flags,...values]).stdout), [...flags,...values]);
 }
+const count = () => fs.readFileSync(path.join(cwd,'preparations'),'utf8').length;
+assert.equal(count(),1);
+assert.equal(run(['internal','other']).status,17);
+assert.equal(count(),1);
+assert.equal(run(['--refresh','nested']).status,0);
+assert.equal(count(),2);
+assert.equal(run(['--refresh']).status,0);
+assert.equal(count(),3);
+const dir = path.join(process.env.TEMP,'chub','runtime');
+const records = fs.readdirSync(dir).filter(n=>n.endsWith('.json'));
+assert.equal(records.length,1);
+const record = path.join(dir,records[0]);
+const data = JSON.parse(fs.readFileSync(record));
+assert(!data.prefix.includes(process.env.PATH));
+fs.writeFileSync(record,JSON.stringify({...data,checked:0}));
+process.env.TEST_OFFLINE='1';
+assert.equal(run(['internal']).status,17);
+assert.equal(count(),4);
+delete process.env.TEST_OFFLINE;
+assert.equal(run(['internal']).status,17);
+assert.equal(count(),5);
+fs.writeFileSync(record,'{');
+assert.equal(run(['internal']).status,17);
+assert.equal(count(),6);
+const chosen = path.join(bins[1],'..','@fixture','cli','entry.cjs');
+fs.renameSync(chosen,chosen+'.old');
+assert.notEqual(run(['internal']).status,17);
+assert.equal(count(),7);
+fs.renameSync(chosen+'.old',chosen);
+tools.internal.env={CHANGED:'1'};
+fs.writeFileSync(config,JSON.stringify({updatePath:'',tools}));
+assert.equal(run(['internal']).status,17);
+assert.equal(count(),8);
+const {execFile} = require('node:child_process');
+delete tools.internal.env;
+fs.writeFileSync(config,JSON.stringify({updatePath:'',tools}));
+fs.writeFileSync(record,JSON.stringify({...data,checked:0}));
+Promise.all(Array.from({length:5},()=>new Promise((resolve,reject)=>{
+  const child=execFile(exe,['internal'],{cwd,timeout:15000},error=>{
+    if(error?.code===17) resolve();
+    else reject(error || new Error('Unexpected successful invocation'));
+  });
+  child.stdin.end();
+}))).then(()=>{
+  assert.equal(count(),9);
+  assert.notEqual(run(['--refresh','missing']).status,0);
+  assert.equal(count(),9);
+});

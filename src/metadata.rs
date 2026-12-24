@@ -87,7 +87,7 @@ pub struct Cache {
     pub tools: BTreeMap<String, Entry>,
 }
 
-fn hash(data: impl AsRef<[u8]>) -> String {
+pub(crate) fn hash(data: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 
@@ -130,7 +130,7 @@ fn signature(data: &Catalog, name: &str, t: &Tool) -> String {
     hash(bytes)
 }
 
-fn lock(path: &Path) -> Result<File> {
+pub(crate) fn lock(path: &Path) -> Result<File> {
     Ok(File::options()
         .create(true)
         .truncate(false)
@@ -309,6 +309,39 @@ impl<'a> Registry<'a> {
             .spawn();
     }
 
+    pub fn refresh_selected(&self, selection: Option<&str>) -> Result<()> {
+        let mut refreshed = std::collections::HashSet::new();
+        let tools = &self.data.tools;
+        let total = if selection.is_some() { 1 } else { tools.len() };
+        for (i, target) in tools
+            .keys()
+            .filter(|n| selection.is_none_or(|s| s == *n))
+            .enumerate()
+        {
+            let _ = writeln!(std::io::stderr(), "[{}/{total}] {target}", i + 1);
+            let plan = self.data.run(target, None);
+            if selection.is_some()
+                && let Err(e) = plan
+            {
+                return Err(e);
+            }
+            if let Ok((cmd, Some(index))) = plan {
+                let key = crate::runtime_cache::key(&cmd, index)?;
+                if refreshed.insert(key) {
+                    let _ = writeln!(std::io::stderr(), "  Refreshing npm package...");
+                    if let Err(e) = crate::npx::resolve(cmd, Some(index), false, true) {
+                        if selection.is_some() {
+                            return Err(e);
+                        }
+                        let _ = writeln!(std::io::stderr(), "  Package refresh failed: {e}");
+                        continue;
+                    }
+                }
+            }
+            self.refresh(target, true, false)?;
+        }
+        Ok(())
+    }
     pub fn refresh(&self, name: &str, force: bool, help_only: bool) -> Result<()> {
         let progress = |message: &str| {
             if force {

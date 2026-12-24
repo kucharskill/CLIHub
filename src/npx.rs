@@ -37,7 +37,7 @@ pub fn matches(cmd: &Command, args: &[String]) -> bool {
     }
 }
 
-fn entry(path: &str, name: &str) -> Result<PathBuf> {
+fn entry(path: &str, name: &str) -> Result<(PathBuf, Option<String>)> {
     for bin in env::split_paths(path) {
         if !bin.is_absolute() || !bin.ends_with("node_modules/.bin") {
             continue;
@@ -75,12 +75,12 @@ fn entry(path: &str, name: &str) -> Result<PathBuf> {
         {
             return Err(format!("Invalid Node entry point for {name}").into());
         }
-        return Ok(dir.join(file));
+        return Ok((dir.join(file), pkg["version"].as_str().map(str::to_owned)));
     }
     Err(format!("npx did not expose {name} on PATH").into())
 }
 
-pub fn resolve(cmd: Command, package: Option<usize>, live: bool) -> Result<Command> {
+pub fn resolve(cmd: Command, package: Option<usize>, live: bool, force: bool) -> Result<Command> {
     let Some(index) = package else { return Ok(cmd) };
     let mut args = cmd.get_args();
     let spec = args
@@ -103,17 +103,29 @@ pub fn resolve(cmd: Command, package: Option<usize>, live: bool) -> Result<Comma
         "-c",
         r#""%npm_node_execpath%" -p process.env.PATH"#,
     ]);
+    let (entry, path) = crate::runtime_cache::resolve(
+        crate::runtime_cache::key(&cmd, index),
+        npm,
+        force,
+        |cmd| prepare(cmd, live),
+        |path| entry(path, name),
+    )?;
+    node.arg(entry).args(args).env("PATH", path);
+    Ok(node)
+}
+
+fn prepare(mut npm: Command, live: bool) -> Result<String> {
     let bytes = if live {
         let out = npm.stdin(Stdio::null()).stderr(Stdio::inherit()).output()?;
         if !out.status.success() {
-            return Err(format!("npx failed for {name}: {}", out.status).into());
+            return Err(format!("npx preparation failed: {}", out.status).into());
         }
         out.stdout
     } else {
         let out = probe::execute(npm, false, true, None)?;
         if out.code != 0 || out.stdout.len() > probe::LIMIT {
             return Err(format!(
-                "npx failed for {name}: {}",
+                "npx preparation failed: {}",
                 String::from_utf8_lossy(&out.stderr)
             )
             .into());
@@ -124,6 +136,5 @@ pub fn resolve(cmd: Command, package: Option<usize>, live: bool) -> Result<Comma
     if path.contains(['\r', '\n']) {
         return Err("Unexpected npx PATH output".into());
     }
-    node.arg(entry(path, name)?).args(args).env("PATH", path);
-    Ok(node)
+    Ok(path.to_owned())
 }
