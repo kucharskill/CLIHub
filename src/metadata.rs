@@ -52,6 +52,18 @@ pub enum Help {
     Detailed(Probe),
 }
 
+fn uvx_latest(args: &[String]) -> bool {
+    let mut args = args
+        .iter()
+        .map(String::as_str)
+        .skip_while(|a| matches!(*a, "--quiet" | "-q"));
+    match args.next() {
+        Some("--from") => args.next().is_some_and(|s| s.ends_with("@latest")),
+        Some(s) => s.ends_with("@latest") && (!s.starts_with('-') || s.starts_with("--from=")),
+        _ => false,
+    }
+}
+
 impl Tool {
     fn version_probe(&self) -> Option<&VersionProbe> {
         match self.version.as_ref()? {
@@ -407,8 +419,59 @@ impl<'a> Registry<'a> {
         Ok(())
     }
 
+    fn update_header(
+        &self,
+        name: &str,
+        t: &Tool,
+        entry: &Entry,
+        version: Option<&str>,
+    ) -> Result<()> {
+        let checked = match t.command.as_str() {
+            "npx" => {
+                let Ok((cmd, Some(index))) = self.data.run(name, None) else {
+                    return Ok(());
+                };
+                crate::runtime_cache::last_check(&cmd, index)
+            }
+            "uvx" if uvx_latest(&t.args) => {
+                // The runtime cache tracks uv itself, not the Python tool.
+                entry.checked.filter(|_| {
+                    entry.version.is_some()
+                        && t.version_probe().is_some_and(|v| v.probe.command.is_none())
+                })
+            }
+            _ => return Ok(()),
+        };
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "Tool: {name}")?;
+        if let Some(v) = version {
+            writeln!(out, "Version: {v}")?;
+        }
+        let now = jiff::Timestamp::now().as_second();
+        if let Some(ts) = checked
+            .filter(|ts| *ts <= now)
+            .and_then(|ts| jiff::Timestamp::from_second(ts).ok())
+        {
+            let age = now - ts.as_second();
+            let relative = match age {
+                0..60 => "just now".to_owned(),
+                60..3600 => format!("{}m ago", age / 60),
+                3600..86400 => format!("{}h ago", age / 3600),
+                _ => format!("{}d ago", age / DAY),
+            };
+            writeln!(
+                out,
+                "Last update check: {} UTC ({relative})",
+                ts.strftime("%Y-%m-%d %H:%M:%S")
+            )?;
+        }
+        writeln!(out, "Update: {} --update {name}\n", crate::exe_name())?;
+        out.flush()?;
+        Ok(())
+    }
     fn show_help(&self, name: &str, t: &Tool, entry: &Entry) -> Result<i32> {
         let text = super::ToolText::new(t, name, self.slug, Some(entry));
+        self.update_header(name, t, entry, text.version)?;
         let result = match &t.help {
             Some(Help::Fixed { text: help }) => {
                 writeln!(std::io::stdout(), "{}", text.render(help))?;
@@ -528,4 +591,15 @@ fn failed_help_can_recover_after_a_day() {
     assert!(!e.help_due());
     *e.help_checked.as_mut().unwrap() -= DAY;
     assert!(e.help_due());
+}
+
+#[test]
+fn explicit_uvx_latest_only() {
+    let check = |s: &str| uvx_latest(&s.split_whitespace().map(str::to_owned).collect::<Vec<_>>());
+    assert!(check("--from example@latest some-tool"));
+    assert!(check("--quiet example@latest"));
+    assert!(check("--from=example@latest some-tool"));
+    assert!(!check("example"));
+    assert!(!check("example parameter@latest"));
+    assert!(!check("--from example@1.2.3 some-tool"));
 }

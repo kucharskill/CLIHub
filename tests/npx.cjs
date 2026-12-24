@@ -35,7 +35,7 @@ fs.writeFileSync(npx, [
 const flags = ['-y','--prefer-online',spec];
 const tools = {
   npx: {...tool('node',[npx]), aliasArgs:['--loglevel=warn']},
-  internal: tool('npx',[...flags,'fixed']),
+  internal: {...tool('npx',[...flags,'fixed']),help:{text:'Sample help'},version:'1.2.3'},
   nested: tool('internal',['next'])
 };
 for (const logging of [false,true]) {
@@ -50,7 +50,10 @@ const count = () => fs.readFileSync(path.join(cwd,'preparations'),'utf8').length
 assert.equal(count(),1);
 assert.equal(run(['internal','other']).status,17);
 assert.equal(count(),1);
-assert.equal(run(['--refresh','nested']).status,0);
+const help = run(['internal','--help']).stdout.toString();
+assert.match(help,/^Tool: internal\r?\nVersion: 1\.2\.3\r?\nLast update check: .* UTC \(.*\)\r?\nUpdate: chub --update internal/);
+assert.equal(count(),1);
+assert.equal(run(['--update','nested']).status,0);
 assert.equal(count(),2);
 assert.equal(run(['--refresh']).status,0);
 assert.equal(count(),3);

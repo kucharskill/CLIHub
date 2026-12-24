@@ -86,19 +86,20 @@ fn launch() -> Result<i32> {
         return Ok(0);
     }
     update::start(&exe, &data.update_path);
-    if name == "--refresh" {
+    let updating = matches!(name, "--update" | "--refresh");
+    if updating {
         let target = args.next();
         let selection = target
             .as_ref()
             .map(|t| t.to_str().ok_or("Invalid command name"))
             .transpose()?;
         if args.next().is_some() || selection.is_some_and(|n| !data.tools.contains_key(n)) {
-            return Err("Expected --refresh [NAME]".into());
+            return Err("Expected --update [NAME]".into());
         }
         registry.refresh_selected(selection)?;
     }
     let (cache, date, list, md, saved) = registry.render();
-    let builtin = matches!(name, "" | "--refresh" | "--skill" | "--skill-path");
+    let builtin = updating || matches!(name, "" | "--skill" | "--skill-path");
     if !builtin && let Some(t) = data.tools.get(name) {
         return registry.invoke(cache, name, t, args.collect());
     }
@@ -116,9 +117,9 @@ fn launch() -> Result<i32> {
     let path = &registry.path;
     let result = (|| -> Result<i32> {
         match name {
-            "" | "--refresh" => {
+            "" | "--refresh" | "--update" => {
                 saved?;
-                if name == "--refresh" {
+                if updating {
                     let _ = writeln!(std::io::stderr(), "Refresh complete.");
                 }
                 println!(

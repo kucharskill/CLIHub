@@ -38,6 +38,12 @@ fn location(key: &str) -> PathBuf {
         .join(format!("{key}.json"))
 }
 
+pub fn last_check(cmd: &Command, index: usize) -> Option<i64> {
+    let file = location(&key(cmd, index).ok()?);
+    let record: Record = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+    record.entry.is_file().then_some(record.checked)
+}
+
 fn valid_prefix(prefix: &str) -> bool {
     !prefix.is_empty()
         && env::split_paths(prefix).all(|p| {

@@ -129,7 +129,7 @@ impl Catalog {
         let mut groups = BTreeMap::<&str, Vec<String>>::new();
         let launcher = exe_name();
         let mut list = format!(
-            "Available commands via {launcher} NAME [ARGS...] (e.g. {launcher} node --version)\nRun {launcher} NAME --help for usage, agent tips and recent successful and failed calls when available.\n\n",
+            "Available commands via {launcher} NAME [ARGS...] (e.g. {launcher} node --version)\nRun {launcher} NAME --help for usage, agent tips and recent successful and failed calls when available.\nRun {launcher} --update NAME to check one tool for updates, or {launcher} --update for all tools.\n\n",
         );
         let mut available = BTreeMap::new();
         let color = std::io::stdout().is_terminal()
@@ -189,7 +189,7 @@ impl Catalog {
              Before using this copy, run `{launcher}` without arguments. Compare its `Skill updated (UTC)` value with the one above. If they differ, update your installed copy from the listed file or the Markdown printed by `{launcher} --skill`. Read the updated instructions before continuing.\n\n\
              Recommended addition to the global `AGENTS.md` file\n\n\
              > When looking for a system command, run `{launcher}` without arguments to check CLI Hub first. Run a listed tool with `{launcher} NAME [ARGS...]`.\n\n\
-             Pass native arguments and check the exit code and expected output before reporting success.\n"
+             Run {launcher} --update NAME to check one tool for updates, or {launcher} --update for all tools.\n\nPass native arguments and check the exit code and expected output before reporting success.\n"
         );
         if update::local_source(&self.update_path).is_some() {
             md.push_str("\nIf the global `AGENTS.md` assigns a CLI-HUB maintainer, send that maintainer reports of command failures and requests for additional tools. Include the command name and a short description of the problem or use case. Omit secrets.\n");
