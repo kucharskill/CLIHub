@@ -127,7 +127,11 @@ fn launch() -> Result<i32> {
             cmd,
             package,
             false,
-            runtime_cache::Mode::Automatic(expected.to_str().ok_or("Invalid key")?),
+            runtime_cache::Mode::Update(
+                &registry,
+                target,
+                Some(expected.to_str().ok_or("Invalid key")?),
+            ),
         )?;
         return Ok(0);
     }

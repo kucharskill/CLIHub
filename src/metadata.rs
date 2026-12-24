@@ -94,6 +94,12 @@ pub struct Entry {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Cache {
+    #[serde(
+        default,
+        rename = "updateError",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub update_errors: BTreeMap<String, String>,
     updated: Option<jiff::Timestamp>,
     skill_hash: Option<String>,
     pub tools: BTreeMap<String, Entry>,
@@ -237,6 +243,9 @@ impl<'a> Registry<'a> {
             .ok()
             .and_then(|s| serde_json::from_slice(&s).ok())
             .unwrap_or_default();
+        cache
+            .update_errors
+            .retain(|_, name| self.data.tools.contains_key(name));
         cache.tools.retain(|n, e| {
             self.data
                 .tools
@@ -244,6 +253,19 @@ impl<'a> Registry<'a> {
                 .is_some_and(|t| signature(self.data, n, t) == e.signature)
         });
         Ok((cache, guard))
+    }
+
+    pub fn update_result(&self, name: &str, key: &str, failed: bool) -> Result<()> {
+        let (mut cache, _guard) = self.snapshot()?;
+        if failed {
+            cache.update_errors.insert(key.to_owned(), name.to_owned());
+        } else if cache.update_errors.remove(key).is_none() {
+            return Ok(());
+        }
+        save_atomic(
+            &self.root.join("cache.json"),
+            &serde_json::to_string(&cache)?,
+        )
     }
 
     pub fn render(&self) -> (Cache, String, String, String, Result<()>) {
@@ -338,7 +360,7 @@ impl<'a> Registry<'a> {
                         cmd,
                         Some(index),
                         false,
-                        crate::runtime_cache::Mode::Manual,
+                        crate::runtime_cache::Mode::Update(self, target, None),
                     ) {
                         if selection.is_some() {
                             return Err(e);

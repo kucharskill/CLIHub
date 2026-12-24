@@ -25,16 +25,16 @@ const bins = ['wrong', 'chosen', 'later'].map(id => {
   return path.join(modules, '.bin');
 });
 fs.writeFileSync(path.join(cwd,'npm-cli.js'), `
-  require("node:fs").appendFileSync("views","x");
+  require("node:fs").appendFileSync(require("node:path").join(__dirname,"views"),"x");
   console.log(JSON.stringify(process.env.TEST_NEW ? ['2.0.0'] : '1.0.0', null, 2));
 `);
 fs.writeFileSync(npx, [
   'const args = process.argv.slice(2);',
   'if (!args.includes("-c")) { process.stdout.write(JSON.stringify(args)); process.exit(0) }',
   'require("node:assert/strict").deepEqual(args.slice(0,-2), ["--loglevel=warn","-y","--prefer-offline",process.env.TEST_NEW ? "--package=@fixture/cli@2.0.0" : "--package=@fixture/cli@1.0.0"]);',
-  'require("node:fs").appendFileSync("preparations","x");',
+  'require("node:fs").appendFileSync(require("node:path").join(__dirname,"preparations"),"x");',
   'if(process.env.TEST_OFFLINE)process.exit(1);',
-  'if(process.env.TEST_NEW)while(!require("node:fs").existsSync("release"))Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,25);',
+  'if(process.env.TEST_NEW)while(!require("node:fs").existsSync(require("node:path").join(__dirname,"release")))Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,25);',
   'console.log((args.includes("--package=@fixture/cli@2.0.0") ? '+JSON.stringify(bins[2])+' : ' + JSON.stringify(bins.join(path.delimiter)) + ')' + '+ ";" + process.env.PATH);'
 ].join('\n'));
 const flags = ['-y','--prefer-online',spec];
@@ -76,34 +76,57 @@ const waitFor = fn => {
   }
 };
 const attempt = record.replace(/\.json$/,'.attempt');
-const expire = () => {
-  fs.rmSync(attempt,{force:true});
-  fs.writeFileSync(record,JSON.stringify({...data,checked:0}));
-};
+const locks = fs.readdirSync(dir).filter(n=>n.endsWith('.lock'));
+assert.equal(locks.length,1);
+const lock = path.join(dir,locks[0]);
+const expire = () => fs.utimesSync(lock,1,1);
+const root = path.dirname(dir);
+const meta = path.join(root,fs.readdirSync(root).find(n=>/^[a-f0-9]{64}$/.test(n)),'cache.json');
+const read = () => JSON.parse(fs.readFileSync(meta));
+const key = '@fixture/cli';
+const warning = 'WARNING: Updates failed for internal. Immediate attention required.';
+const list = () => run([]).stdout.toString();
+assert(!list().includes(warning));
 expire();
 process.env.TEST_OFFLINE='1';
 assert.equal(run(['internal']).status,17);
-waitFor(()=>count()===4);
+waitFor(()=>read().updateError?.[key]==='internal');
+assert(!fs.existsSync(attempt));
+assert(list().split('Available commands')[0].includes(warning));
 assert.equal(run(['internal']).status,17);
 assert.equal(count(),4);
 assert.notEqual(run(['--update','internal']).status,0);
 assert.equal(count(),5);
-assert.equal(JSON.parse(fs.readFileSync(record)).checked,0);
+assert.deepEqual(JSON.parse(fs.readFileSync(record)),data);
 delete process.env.TEST_OFFLINE;
 assert.equal(run(['internal']).status,17);
 assert.equal(count(),5);
+// Only the shared lock controls retry timing. The warning is informational.
+expire();
+assert.equal(run(['nested']).status,17);
+waitFor(()=>!read().updateError);
+assert(!list().includes(warning));
+assert.equal(count(),6);
 fs.writeFileSync(record,'{');
 assert.equal(run(['internal']).status,17);
-assert.equal(count(),6);
+assert.equal(count(),7);
 const chosen = path.join(bins[1],'..','@fixture','cli','entry.cjs');
 fs.renameSync(chosen,chosen+'.old');
 assert.notEqual(run(['internal']).status,17);
-assert.equal(count(),7);
+assert.equal(count(),8);
 fs.renameSync(chosen+'.old',chosen);
+const other = path.join(cwd,'project-B');
+fs.mkdirSync(other);
+const runOther = () => spawnSync(exe,['internal'],{cwd:other,input,timeout:10000});
+assert.equal(runOther().status,17);
+const otherRecord=path.join(dir,fs.readdirSync(dir).find(n=>n.endsWith('.json') && n!==records[0]));
+const unrelated=path.join(dir,'a'.repeat(64)+'.json');
+fs.writeFileSync(unrelated,JSON.stringify({...data,entry:path.join(cwd,'chosen','node_modules','@fixture','cli-other','entry.cjs')}));
+assert.equal(fs.readdirSync(dir).filter(n=>n.endsWith('.lock')).length,1);
 tools.internal.env={CHANGED:'1'};
 fs.writeFileSync(config,JSON.stringify({updatePath:'',tools}));
 assert.equal(run(['internal']).status,17);
-assert.equal(count(),8);
+assert.equal(count(),10);
 delete tools.internal.env;
 fs.writeFileSync(config,JSON.stringify({updatePath:'',tools}));
 expire();
@@ -111,8 +134,8 @@ process.env.TEST_NEW='1';
 const release = path.join(cwd,'release');
 // Wait for EOF on both pipes, not just process exit. The updater is held at a barrier.
 const {execFile} = require('node:child_process');
-const concurrent = () => new Promise((resolve,reject)=>{
-  const child=execFile(exe,['nested'],{cwd},error=>{
+const concurrent = (_,i) => new Promise((resolve,reject)=>{
+  const child=execFile(exe,['nested'],{cwd:i%2 ? other : cwd},error=>{
     if(error?.code===17) resolve();
     else reject(error || new Error('Unexpected successful invocation'));
   });
@@ -122,31 +145,34 @@ const watchdog=setTimeout(()=>fs.writeFileSync(release,''),10000);
 Promise.all(Array.from({length:5},concurrent)).then(()=>{
   clearTimeout(watchdog);
   assert(!fs.existsSync(release),'Reader waited for the background process');
-  waitFor(()=>count()===9);
+  waitFor(()=>count()===11);
   // The updater holds the writer lock until released. All readers must still run.
   for(let i=0;i<5;i++) assert.equal(run(['internal']).status,17);
-  assert.equal(count(),9);
+  assert.equal(count(),11);
   assert(fs.existsSync(record));
+  assert.equal(runOther().status,17);
   fs.writeFileSync(release,'');
-  waitFor(()=>!fs.existsSync(record));
+  waitFor(()=>!fs.existsSync(record) && !fs.existsSync(otherRecord));
+  assert(fs.existsSync(unrelated));
+  assert(fs.existsSync(lock));
   const pin = record.replace(/\.json$/,'.pin');
   assert(!fs.existsSync(pin));
   fs.writeFileSync(pin,'1.0.0'); // Ignore stale state left by an older launcher.
   const views = () => fs.readFileSync(path.join(cwd,'views'),'utf8').length;
-  assert.equal(views(),9);
+  assert.equal(views(),11);
   assert.equal(run(['internal']).status,99);
-  assert.equal(count(),10);
+  assert.equal(count(),12);
   assert.equal(JSON.parse(fs.readFileSync(record)).version,'2.0.0');
   assert.equal(run(['internal']).status,99);
-  assert.equal(count(),10);
-  assert.equal(views(),10);
+  assert.equal(count(),12);
+  assert.equal(views(),12);
   delete process.env.TEST_NEW;
   assert.equal(run(['--update','internal']).status,0);
   assert(!fs.existsSync(record));
-  assert.equal(views(),11);
+  assert.equal(views(),13);
   assert.equal(run(['nested']).status,17);
-  assert.equal(views(),12);
-  assert.equal(count(),12);
+  assert.equal(views(),14);
+  assert.equal(count(),14);
   assert.notEqual(run(['--refresh','missing']).status,0);
-  assert.equal(count(),12);
+  assert.equal(count(),14);
 }).finally(()=>{clearTimeout(watchdog);if(!fs.existsSync(release))fs.writeFileSync(release,'')});

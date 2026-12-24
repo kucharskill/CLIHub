@@ -51,45 +51,65 @@ fn valid_prefix(prefix: &str) -> bool {
         })
 }
 
-fn fresh(checked: i64, now: i64) -> bool {
-    (0..86400).contains(&now.saturating_sub(checked))
-}
-
-fn now() -> i64 {
-    jiff::Timestamp::now().as_second()
+fn due(modified: std::time::SystemTime) -> bool {
+    !modified.elapsed().is_ok_and(|age| age.as_secs() < 600)
 }
 
 pub enum Mode<'a> {
     Run(&'a str),
-    Automatic(&'a str),
-    Manual,
+    Update(&'a crate::metadata::Registry<'a>, &'a str, Option<&'a str>),
 }
 
 fn read(file: &std::path::Path) -> Option<Record> {
     serde_json::from_slice(&fs::read(file).ok()?).ok()
 }
 
-fn schedule(file: &std::path::Path, key: &str, name: &str) -> Result<()> {
-    let guard = lock(&file.with_extension("lock"))?;
-    guard.try_lock()?;
-    let attempt = file.with_extension("attempt");
-    let recent = |ts| fresh(ts, now());
-    if read(file).is_none_or(|r| recent(r.checked))
-        || fs::read_to_string(&attempt)
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .is_some_and(recent)
+fn schedule(path: &std::path::Path, key: &str, name: &str) -> Result<()> {
+    if path
+        .metadata()
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| !due(t))
     {
         return Ok(());
     }
+    let guard = lock(path)?;
+    guard.try_lock()?;
+    if !due(guard.metadata()?.modified()?) {
+        return Ok(());
+    }
+    // The worker rechecks the timestamp under this same lock before contacting npm.
+    drop(guard);
     let mut worker = Command::new(env::current_exe()?);
     worker.args(["--internal-runtime", name, key]);
-    crate::background(worker)?;
-    save_atomic(&attempt, &now().to_string())
+    crate::background(worker)
+}
+
+// Old records also carry the npm package path. Only remove launcher cache files.
+fn invalidate(dir: &std::path::Path, package: &str, version: &Option<String>) -> Result<()> {
+    for item in fs::read_dir(dir)? {
+        let item = item?;
+        let path = item.path();
+        if path.extension().is_some_and(|ext| ext == "json")
+            && path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            && let Some(r) = read(&path)
+            && r.version != *version
+            && env::split_paths(&r.prefix).any(|bin| {
+                bin.ends_with("node_modules/.bin")
+                    && r.entry.starts_with(bin.with_file_name(package))
+            })
+        {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn resolve(
     key: &str,
+    package: &str,
     cmd: &Command,
     mode: Mode<'_>,
     prepare: impl FnOnce() -> Result<String>,
@@ -117,60 +137,67 @@ pub fn resolve(
         let full = format!("{};{}", r.prefix, base?);
         Some((r, full))
     };
-    // Readers never wait for the updater while the previous package is usable.
+    // Share update frequency across working directories, but keep launch paths local.
+    let lock_path = location(&hash(package)).with_extension("lock");
     if let Mode::Run(name) = mode
         && let Some((r, full)) = hit()
     {
-        if !fresh(r.checked, now()) {
-            let _ = schedule(&file, key, name);
-        }
+        let _ = schedule(&lock_path, key, name);
         return Ok((r.entry, full));
     }
     fs::create_dir_all(file.parent().unwrap())?;
-    let guard = lock(&file.with_extension("lock"))?;
-    guard.lock()?;
-    let old = hit();
-    match mode {
-        Mode::Run(_) if old.is_some() => {
-            let (r, full) = old.unwrap();
-            return Ok((r.entry, full));
-        }
-        Mode::Automatic(expected)
-            if expected != key || old.as_ref().is_none_or(|(r, _)| fresh(r.checked, now())) =>
-        {
+    let guard = lock(&lock_path)?;
+    if let Mode::Update(_, _, Some(expected)) = mode {
+        guard.try_lock()?;
+        if expected != key || !due(guard.metadata()?.modified()?) || hit().is_none() {
             return Err("Runtime update superseded".into());
         }
-        _ => {}
+    } else {
+        guard.lock()?;
     }
-    let full = prepare()?;
-    let (entry, version) = lookup(&full)?;
-    if let Some(base) = base
-        && let Some(prefix) = full.strip_suffix(base).and_then(|s| s.strip_suffix(';'))
-        && valid_prefix(prefix)
-        && lookup(prefix).is_ok_and(|(p, _)| p == entry)
+    let old = hit();
+    if let Mode::Run(_) = mode
+        && let Some((r, full)) = old.as_ref()
     {
-        if let Some((previous, _)) = old
-            && previous.version != version
-        {
-            // The next launch resolves latest exactly as on first use.
-            fs::remove_file(&file)?;
-        } else {
-            let record = Record {
-                checked: now(),
-                prefix: prefix.into(),
-                entry: entry.clone(),
-                version,
-            };
-            save_atomic(&file, &serde_json::to_string(&record)?)?;
-        }
-    } else if !matches!(mode, Mode::Run(_)) {
-        return Err("Cannot verify prepared npm environment".into());
+        return Ok((r.entry.clone(), full.clone()));
     }
-    Ok((entry, full))
+    if matches!(mode, Mode::Update(..)) {
+        guard.set_modified(std::time::SystemTime::now())?;
+    }
+    let result = (|| {
+        let full = prepare()?;
+        let (entry, version) = lookup(&full)?;
+        if let Some(base) = base
+            && let Some(prefix) = full.strip_suffix(base).and_then(|s| s.strip_suffix(';'))
+            && valid_prefix(prefix)
+            && lookup(prefix).is_ok_and(|(p, _)| p == entry)
+        {
+            if matches!(mode, Mode::Update(..)) {
+                invalidate(file.parent().unwrap(), package, &version)?;
+            }
+            if !old.is_some_and(|(previous, _)| previous.version != version) {
+                let record = Record {
+                    checked: jiff::Timestamp::now().as_second(),
+                    prefix: prefix.into(),
+                    entry: entry.clone(),
+                    version,
+                };
+                save_atomic(&file, &serde_json::to_string(&record)?)?;
+            }
+        } else if !matches!(mode, Mode::Run(_)) {
+            return Err("Cannot verify prepared npm environment".into());
+        }
+        Ok((entry, full))
+    })();
+    if let Mode::Update(registry, name, _) = mode {
+        registry.update_result(name, package, result.is_err())?;
+    }
+    result
 }
+
 #[test]
 fn refresh_boundary() {
-    assert!(fresh(10, 86409));
-    assert!(!fresh(10, 86410));
-    assert!(!fresh(10, 9));
+    let now = std::time::SystemTime::now();
+    assert!(!due(now - std::time::Duration::from_secs(599)));
+    assert!(due(now - std::time::Duration::from_secs(600)));
 }

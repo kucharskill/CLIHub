@@ -105,6 +105,7 @@ pub fn resolve(
     let key = crate::runtime_cache::key(&cmd, index)?;
     let (entry, path) = crate::runtime_cache::resolve(
         &key,
+        name,
         &cmd,
         mode,
         || {
