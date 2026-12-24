@@ -355,13 +355,8 @@ impl<'a> Registry<'a> {
             if let Ok((cmd, Some(index))) = plan {
                 let key = crate::runtime_cache::key(&cmd, index)?;
                 if refreshed.insert(key) {
-                    let _ = writeln!(std::io::stderr(), "  Refreshing npm package...");
-                    if let Err(e) = crate::npx::resolve(
-                        cmd,
-                        Some(index),
-                        false,
-                        crate::runtime_cache::Mode::Update(self, target, None),
-                    ) {
+                    let _ = writeln!(std::io::stderr(), "  Checking npm version...");
+                    if let Err(e) = crate::npx::check(self, target, &cmd, index, None) {
                         if selection.is_some() {
                             return Err(e);
                         }

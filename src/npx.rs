@@ -80,63 +80,71 @@ fn entry(path: &str, name: &str) -> Result<(PathBuf, Option<String>)> {
     Err(format!("npx did not expose {name} on PATH").into())
 }
 
-pub fn resolve(
-    cmd: Command,
-    package: Option<usize>,
-    live: bool,
-    mode: crate::runtime_cache::Mode<'_>,
-) -> Result<Command> {
-    let Some(index) = package else { return Ok(cmd) };
-    let mut args = cmd.get_args();
-    let spec = args
-        .nth(index)
-        .and_then(|v| v.to_str())
-        .ok_or("Missing npx package")?;
-    let name = spec.strip_suffix("@latest").ok_or("Invalid package")?;
-    let command = || {
-        let mut child = Command::new(cmd.get_program());
-        for (key, value) in cmd.get_envs() {
-            if let Some(value) = value {
-                child.env(key, value);
-            }
+fn command(cmd: &Command) -> Command {
+    let mut child = Command::new(cmd.get_program());
+    for (key, value) in cmd.get_envs() {
+        if let Some(value) = value {
+            child.env(key, value);
         }
-        child
-    };
-    let key = crate::runtime_cache::key(&cmd, index)?;
+    }
+    child
+}
+
+fn latest(cmd: &Command, name: &str, live: bool) -> Result<String> {
+    let spec = &format!("{name}@latest");
+    let mut view = command(cmd);
+    let script = Path::new(cmd.get_args().next().unwrap()).with_file_name("npm-cli.js");
+    view.arg(script).args([
+        "view",
+        spec,
+        "version",
+        "--json",
+        "--prefer-online",
+        "--loglevel=warn",
+        "--workspaces=false",
+    ]);
+    let result: serde_json::Value = serde_json::from_str(&output(view, live)?)?;
+    let version = match result.as_array().map(Vec::as_slice) {
+        Some([v]) => v.as_str(),
+        None => result.as_str(),
+        _ => None,
+    }
+    .ok_or("Expected one npm version")?
+    .to_owned();
+    // A moving tag can replace files still needed by an earlier invocation.
+    if !regex_lite::Regex::new(
+        r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?$",
+    )?
+    .is_match(&version)
+    {
+        return Err("Invalid npm version".into());
+    }
+    Ok(version)
+}
+
+pub fn check(
+    registry: &crate::metadata::Registry<'_>,
+    target: &str,
+    cmd: &Command,
+    index: usize,
+    expected: Option<&str>,
+) -> Result<()> {
+    let name = crate::runtime_cache::package(cmd, index)?;
+    crate::runtime_cache::check(registry, target, name, expected, || {
+        latest(cmd, name, false)
+    })
+}
+
+pub fn resolve(cmd: Command, package: Option<usize>, live: bool, target: &str) -> Result<Command> {
+    let Some(index) = package else { return Ok(cmd) };
+    let name = crate::runtime_cache::package(&cmd, index)?;
     let (entry, path) = crate::runtime_cache::resolve(
-        &key,
         name,
+        target,
         &cmd,
-        mode,
         || {
-            let mut view = command();
-            let script = Path::new(cmd.get_args().next().unwrap()).with_file_name("npm-cli.js");
-            view.arg(script).args([
-                "view",
-                spec,
-                "version",
-                "--json",
-                "--prefer-online",
-                "--loglevel=warn",
-                "--workspaces=false",
-            ]);
-            let result: serde_json::Value = serde_json::from_str(&output(view, live)?)?;
-            let version = match result.as_array().map(Vec::as_slice) {
-                Some([v]) => v.as_str(),
-                None => result.as_str(),
-                _ => None,
-            }
-            .ok_or("Expected one npm version")?
-            .to_owned();
-            // A moving tag can replace files still needed by an earlier invocation.
-            if !regex_lite::Regex::new(
-                r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?$",
-            )?
-            .is_match(&version)
-            {
-                return Err("Invalid npm version".into());
-            }
-            let mut npm = command();
+            let version = latest(&cmd, name, live)?;
+            let mut npm = command(&cmd);
             npm.args(cmd.get_args().take(index - 1)).args([
                 "--prefer-offline",
                 &format!("--package={name}@{version}"),
@@ -154,8 +162,10 @@ pub fn resolve(
         },
         |path| entry(path, name),
     )?;
-    let mut node = command();
-    node.arg(entry).args(args).env("PATH", path);
+    let mut node = command(&cmd);
+    node.arg(entry)
+        .args(cmd.get_args().skip(index + 1))
+        .env("PATH", path);
     Ok(node)
 }
 fn output(mut npm: Command, live: bool) -> Result<String> {

@@ -9,27 +9,22 @@ use std::{env, fs, path::PathBuf, process::Command};
 #[derive(Serialize, Deserialize)]
 struct Record {
     checked: i64,
-    prefix: String,
+    bin: PathBuf,
+    gyp: Option<PathBuf>,
     entry: PathBuf,
-    version: Option<String>,
+    version: String,
+}
+
+pub fn package(cmd: &Command, index: usize) -> Result<&str> {
+    cmd.get_args()
+        .nth(index)
+        .and_then(|v| v.to_str())
+        .and_then(|s| s.strip_suffix("@latest"))
+        .ok_or_else(|| "Missing npx package".into())
 }
 
 pub fn key(cmd: &Command, index: usize) -> Result<String> {
-    // npm may select project-local dependencies. Never reuse them in another project.
-    let key = hash(format!(
-        "{:?}",
-        (
-            env::current_exe()?,
-            env::current_dir()?,
-            cmd.get_program(),
-            cmd.get_args().take(index + 1).collect::<Vec<_>>(),
-            cmd.get_envs().collect::<Vec<_>>(),
-            env::var_os("npm_config_registry"),
-            env::var_os("npm_config_cache"),
-            env::var_os("npm_config_userconfig")
-        )
-    ));
-    Ok(key)
+    Ok(hash(package(cmd, index)?))
 }
 fn location(key: &str) -> PathBuf {
     env::temp_dir()
@@ -44,20 +39,8 @@ pub fn last_check(cmd: &Command, index: usize) -> Option<i64> {
     record.entry.is_file().then_some(record.checked)
 }
 
-fn valid_prefix(prefix: &str) -> bool {
-    !prefix.is_empty()
-        && env::split_paths(prefix).all(|p| {
-            p.is_absolute() && (p.ends_with("node_modules/.bin") || p.ends_with("node-gyp-bin"))
-        })
-}
-
 fn due(modified: std::time::SystemTime) -> bool {
     !modified.elapsed().is_ok_and(|age| age.as_secs() < 600)
-}
-
-pub enum Mode<'a> {
-    Run(&'a str),
-    Update(&'a crate::metadata::Registry<'a>, &'a str, Option<&'a str>),
 }
 
 fn read(file: &std::path::Path) -> Option<Record> {
@@ -84,38 +67,71 @@ fn schedule(path: &std::path::Path, key: &str, name: &str) -> Result<()> {
     crate::background(worker)
 }
 
-// Old records also carry the npm package path. Only remove launcher cache files.
-fn invalidate(dir: &std::path::Path, package: &str, version: &Option<String>) -> Result<()> {
-    for item in fs::read_dir(dir)? {
-        let item = item?;
-        let path = item.path();
-        if path.extension().is_some_and(|ext| ext == "json")
-            && path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-            && let Some(r) = read(&path)
-            && r.version != *version
-            && env::split_paths(&r.prefix).any(|bin| {
-                bin.ends_with("node_modules/.bin")
-                    && r.entry.starts_with(bin.with_file_name(package))
-            })
-        {
-            fs::remove_file(path)?;
+pub fn check(
+    registry: &crate::metadata::Registry<'_>,
+    target: &str,
+    package: &str,
+    expected: Option<&str>,
+    latest: impl FnOnce() -> Result<String>,
+) -> Result<()> {
+    let key = hash(package);
+    let file = location(&key);
+    fs::create_dir_all(file.parent().unwrap())?;
+    let guard = lock(&file.with_extension("lock"))?;
+    if let Some(expected) = expected {
+        guard.try_lock()?;
+        if expected != key || !due(guard.metadata()?.modified()?) || !file.is_file() {
+            return Ok(());
         }
+    } else {
+        guard.lock()?;
     }
-    Ok(())
+    guard.set_modified(std::time::SystemTime::now())?;
+    let result = (|| {
+        let version = latest()?;
+        if let Some(mut record) = read(&file) {
+            if version != record.version {
+                fs::remove_file(&file)?;
+            } else {
+                record.checked = jiff::Timestamp::now().as_second();
+                save_atomic(&file, &serde_json::to_string(&record)?)?;
+            }
+        }
+        Ok(())
+    })();
+    registry.update_result(target, package, result.is_err())?;
+    result
+}
+
+// Only the npm-managed bin directory can be shared. Project bins belong to the caller.
+fn shared_bin(bin: &std::path::Path, package: &str, entry: &std::path::Path) -> bool {
+    if !bin.is_absolute() || !bin.ends_with("node_modules/.bin") {
+        return false;
+    }
+    let Some(root) = bin.ancestors().nth(2) else {
+        return false;
+    };
+    root.parent().is_some_and(|p| p.ends_with("_npx"))
+        && root
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        && entry.starts_with(bin.with_file_name(package))
+        && entry
+            .canonicalize()
+            .is_ok_and(|p| root.canonicalize().is_ok_and(|dir| p.starts_with(dir)))
 }
 
 pub fn resolve(
-    key: &str,
     package: &str,
+    target: &str,
     cmd: &Command,
-    mode: Mode<'_>,
     prepare: impl FnOnce() -> Result<String>,
     lookup: impl Fn(&str) -> Result<(PathBuf, Option<String>)>,
 ) -> Result<(PathBuf, String)> {
-    let file = location(key);
+    let key = hash(package);
+    let file = location(&key);
+    let lock_path = file.with_extension("lock");
     let path = cmd
         .get_envs()
         .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
@@ -127,74 +143,54 @@ pub fn resolve(
         .filter(|p| !p.is_empty());
     let hit = || {
         let r = read(&file)?;
-        if !valid_prefix(&r.prefix) {
+        let bin = r.bin.to_str()?;
+        if !shared_bin(&r.bin, package, &r.entry) {
             return None;
         }
-        let (entry, version) = lookup(&r.prefix).ok()?;
-        if entry != r.entry || version != r.version {
+        let (entry, version) = lookup(bin).ok()?;
+        if entry != r.entry || version.as_deref() != Some(r.version.as_str()) {
             return None;
         }
-        let full = format!("{};{}", r.prefix, base?);
-        Some((r, full))
+        let cwd = env::current_dir().ok()?;
+        let mut paths = vec![r.bin];
+        paths.extend(cwd.ancestors().map(|p| p.join("node_modules/.bin")));
+        if let Some(gyp) = r
+            .gyp
+            .filter(|p| p.is_absolute() && p.ends_with("node-gyp-bin"))
+        {
+            paths.push(gyp);
+        }
+        let prefix = env::join_paths(paths).ok()?.into_string().ok()?;
+        Some((entry, format!("{prefix};{}", base?)))
     };
-    // Share update frequency across working directories, but keep launch paths local.
-    let lock_path = location(&hash(package)).with_extension("lock");
-    if let Mode::Run(name) = mode
-        && let Some((r, full)) = hit()
-    {
-        let _ = schedule(&lock_path, key, name);
-        return Ok((r.entry, full));
+    if let Some(found) = hit() {
+        let _ = schedule(&lock_path, &key, target);
+        return Ok(found);
     }
     fs::create_dir_all(file.parent().unwrap())?;
     let guard = lock(&lock_path)?;
-    if let Mode::Update(_, _, Some(expected)) = mode {
-        guard.try_lock()?;
-        if expected != key || !due(guard.metadata()?.modified()?) || hit().is_none() {
-            return Err("Runtime update superseded".into());
-        }
-    } else {
-        guard.lock()?;
+    guard.lock()?;
+    if let Some(found) = hit() {
+        return Ok(found);
     }
-    let old = hit();
-    if let Mode::Run(_) = mode
-        && let Some((r, full)) = old.as_ref()
+    guard.set_modified(std::time::SystemTime::now())?;
+    let full = prepare()?;
+    let (entry, version) = lookup(&full)?;
+    if let Some(prefix) = base.and_then(|base| full.strip_suffix(base)?.strip_suffix(';'))
+        && let Some(bin) = env::split_paths(prefix).find(|p| shared_bin(p, package, &entry))
+        && let Some(version) = version
     {
-        return Ok((r.entry.clone(), full.clone()));
+        let record = Record {
+            checked: jiff::Timestamp::now().as_second(),
+            bin,
+            gyp: env::split_paths(prefix).find(|p| p.is_absolute() && p.ends_with("node-gyp-bin")),
+            entry: entry.clone(),
+            version,
+        };
+        save_atomic(&file, &serde_json::to_string(&record)?)?;
     }
-    if matches!(mode, Mode::Update(..)) {
-        guard.set_modified(std::time::SystemTime::now())?;
-    }
-    let result = (|| {
-        let full = prepare()?;
-        let (entry, version) = lookup(&full)?;
-        if let Some(base) = base
-            && let Some(prefix) = full.strip_suffix(base).and_then(|s| s.strip_suffix(';'))
-            && valid_prefix(prefix)
-            && lookup(prefix).is_ok_and(|(p, _)| p == entry)
-        {
-            if matches!(mode, Mode::Update(..)) {
-                invalidate(file.parent().unwrap(), package, &version)?;
-            }
-            if !old.is_some_and(|(previous, _)| previous.version != version) {
-                let record = Record {
-                    checked: jiff::Timestamp::now().as_second(),
-                    prefix: prefix.into(),
-                    entry: entry.clone(),
-                    version,
-                };
-                save_atomic(&file, &serde_json::to_string(&record)?)?;
-            }
-        } else if !matches!(mode, Mode::Run(_)) {
-            return Err("Cannot verify prepared npm environment".into());
-        }
-        Ok((entry, full))
-    })();
-    if let Mode::Update(registry, name, _) = mode {
-        registry.update_result(name, package, result.is_err())?;
-    }
-    result
+    Ok((entry, full))
 }
-
 #[test]
 fn refresh_boundary() {
     let now = std::time::SystemTime::now();

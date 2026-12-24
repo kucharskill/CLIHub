@@ -123,16 +123,15 @@ fn launch() -> Result<i32> {
         let target = target.to_str().ok_or("Invalid target")?;
         let expected = args.next().ok_or("Missing runtime key")?;
         let (cmd, package) = data.run(target, None)?;
-        npx::resolve(
-            cmd,
-            package,
-            false,
-            runtime_cache::Mode::Update(
+        if let Some(index) = package {
+            npx::check(
                 &registry,
                 target,
+                &cmd,
+                index,
                 Some(expected.to_str().ok_or("Invalid key")?),
-            ),
-        )?;
+            )?;
+        }
         return Ok(0);
     }
     if name == "--internal-probe" {
