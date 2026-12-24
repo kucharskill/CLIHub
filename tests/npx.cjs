@@ -25,12 +25,13 @@ const bins = ['wrong', 'chosen', 'later'].map(id => {
   return path.join(modules, '.bin');
 });
 fs.writeFileSync(path.join(cwd,'npm-cli.js'), `
+  require("node:fs").appendFileSync("views","x");
   console.log(JSON.stringify(process.env.TEST_NEW ? ['2.0.0'] : '1.0.0', null, 2));
 `);
 fs.writeFileSync(npx, [
   'const args = process.argv.slice(2);',
   'if (!args.includes("-c")) { process.stdout.write(JSON.stringify(args)); process.exit(0) }',
-  'require("node:assert/strict").deepEqual(args.slice(0,-2), ["--loglevel=warn","-y","--prefer-offline",process.env.TEST_NEW || args.includes("--package=@fixture/cli@2.0.0") ? "--package=@fixture/cli@2.0.0" : "--package=@fixture/cli@1.0.0"]);',
+  'require("node:assert/strict").deepEqual(args.slice(0,-2), ["--loglevel=warn","-y","--prefer-offline",process.env.TEST_NEW ? "--package=@fixture/cli@2.0.0" : "--package=@fixture/cli@1.0.0"]);',
   'require("node:fs").appendFileSync("preparations","x");',
   'if(process.env.TEST_OFFLINE)process.exit(1);',
   'if(process.env.TEST_NEW)while(!require("node:fs").existsSync("release"))Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,25);',
@@ -128,15 +129,23 @@ Promise.all(Array.from({length:5},concurrent)).then(()=>{
   assert(fs.existsSync(record));
   fs.writeFileSync(release,'');
   waitFor(()=>!fs.existsSync(record));
-  delete process.env.TEST_NEW; // Rebuild must use the verified version, even if latest moves.
+  const pin = record.replace(/\.json$/,'.pin');
+  assert(!fs.existsSync(pin));
+  fs.writeFileSync(pin,'1.0.0'); // Ignore stale state left by an older launcher.
+  const views = () => fs.readFileSync(path.join(cwd,'views'),'utf8').length;
+  assert.equal(views(),9);
   assert.equal(run(['internal']).status,99);
   assert.equal(count(),10);
   assert.equal(JSON.parse(fs.readFileSync(record)).version,'2.0.0');
   assert.equal(run(['internal']).status,99);
   assert.equal(count(),10);
+  assert.equal(views(),10);
+  delete process.env.TEST_NEW;
   assert.equal(run(['--update','internal']).status,0);
   assert(!fs.existsSync(record));
+  assert.equal(views(),11);
   assert.equal(run(['nested']).status,17);
+  assert.equal(views(),12);
   assert.equal(count(),12);
   assert.notEqual(run(['--refresh','missing']).status,0);
   assert.equal(count(),12);

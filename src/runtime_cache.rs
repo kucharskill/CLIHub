@@ -92,7 +92,7 @@ pub fn resolve(
     key: &str,
     cmd: &Command,
     mode: Mode<'_>,
-    prepare: impl FnOnce(Option<&str>) -> Result<String>,
+    prepare: impl FnOnce() -> Result<String>,
     lookup: impl Fn(&str) -> Result<(PathBuf, Option<String>)>,
 ) -> Result<(PathBuf, String)> {
     let file = location(key);
@@ -142,13 +142,7 @@ pub fn resolve(
         }
         _ => {}
     }
-    let pin = file.with_extension("pin");
-    let pending = if matches!(mode, Mode::Run(_)) {
-        fs::read_to_string(&pin).ok()
-    } else {
-        None
-    };
-    let full = prepare(pending.as_deref())?;
+    let full = prepare()?;
     let (entry, version) = lookup(&full)?;
     if let Some(base) = base
         && let Some(prefix) = full.strip_suffix(base).and_then(|s| s.strip_suffix(';'))
@@ -158,8 +152,7 @@ pub fn resolve(
         if let Some((previous, _)) = old
             && previous.version != version
         {
-            // Keep the verified target for the next cold launch. Never remove npm's files.
-            save_atomic(&pin, version.as_deref().ok_or("Missing package version")?)?;
+            // The next launch resolves latest exactly as on first use.
             fs::remove_file(&file)?;
         } else {
             let record = Record {
@@ -169,7 +162,6 @@ pub fn resolve(
                 version,
             };
             save_atomic(&file, &serde_json::to_string(&record)?)?;
-            let _ = fs::remove_file(pin);
         }
     } else if !matches!(mode, Mode::Run(_)) {
         return Err("Cannot verify prepared npm environment".into());

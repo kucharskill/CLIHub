@@ -107,32 +107,26 @@ pub fn resolve(
         &key,
         &cmd,
         mode,
-        |pin| {
-            let version = match pin {
-                Some(v) => v.to_owned(),
-                None => {
-                    let mut view = command();
-                    let script =
-                        Path::new(cmd.get_args().next().unwrap()).with_file_name("npm-cli.js");
-                    view.arg(script).args([
-                        "view",
-                        spec,
-                        "version",
-                        "--json",
-                        "--prefer-online",
-                        "--loglevel=warn",
-                        "--workspaces=false",
-                    ]);
-                    let result: serde_json::Value = serde_json::from_str(&output(view, live)?)?;
-                    match result.as_array().map(Vec::as_slice) {
-                        Some([v]) => v.as_str(),
-                        None => result.as_str(),
-                        _ => None,
-                    }
-                    .ok_or("Expected one npm version")?
-                    .to_owned()
-                }
-            };
+        || {
+            let mut view = command();
+            let script = Path::new(cmd.get_args().next().unwrap()).with_file_name("npm-cli.js");
+            view.arg(script).args([
+                "view",
+                spec,
+                "version",
+                "--json",
+                "--prefer-online",
+                "--loglevel=warn",
+                "--workspaces=false",
+            ]);
+            let result: serde_json::Value = serde_json::from_str(&output(view, live)?)?;
+            let version = match result.as_array().map(Vec::as_slice) {
+                Some([v]) => v.as_str(),
+                None => result.as_str(),
+                _ => None,
+            }
+            .ok_or("Expected one npm version")?
+            .to_owned();
             // A moving tag can replace files still needed by an earlier invocation.
             if !regex_lite::Regex::new(
                 r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?$",
