@@ -99,6 +99,8 @@ try {
     Assert-Check ($LASTEXITCODE -eq 0) 'Metadata tests'
     node "$PSScriptRoot/logging.cjs"
     Assert-Check ($LASTEXITCODE -eq 0) 'Logging tests'
+    node "$PSScriptRoot/npx.cjs"
+    Assert-Check ($LASTEXITCODE -eq 0) 'Internal npx argument tests'
     'Smoke tests passed'
 } finally {
     $env:TEMP, $env:TMP = $oldTemp, $oldTmp

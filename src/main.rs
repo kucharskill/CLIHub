@@ -1,6 +1,7 @@
 mod history;
 mod log;
 mod metadata;
+mod npx;
 mod probe;
 mod update;
 
@@ -273,7 +274,7 @@ impl Catalog {
         })
     }
 
-    fn run(&self, name: &str, diagnostic: Option<&str>) -> Result<Command> {
+    fn run(&self, name: &str, diagnostic: Option<&str>) -> Result<(Command, Option<usize>)> {
         let mut chain = self.chain(diagnostic.unwrap_or(name))?;
         if diagnostic.is_some() {
             chain.extra.extend_from_slice(&self.tools[name].search_path);
@@ -285,6 +286,7 @@ impl Catalog {
             )
         })?;
         let mut cmd = Command::new(&file);
+        let mut package = None;
         for (i, step) in chain.steps.iter().enumerate().rev() {
             cmd.envs(&step.env);
             let extra = if i == 0 {
@@ -292,6 +294,9 @@ impl Catalog {
             } else {
                 step.alias_args.as_slice()
             };
+            if step.command == "npx" && npx::matches(&cmd, &step.args) {
+                package = Some(cmd.get_args().len() + 2);
+            }
             for arg in step.args.iter().chain(extra) {
                 if let Some(rel) = arg.strip_prefix("{commandDir}/") {
                     cmd.arg(file.with_file_name(rel));
@@ -300,7 +305,7 @@ impl Catalog {
                 }
             }
         }
-        Ok(cmd)
+        Ok((cmd, package))
     }
 }
 

@@ -109,7 +109,7 @@ fn piped() -> bool {
 }
 
 pub fn invoke(data: &Catalog, name: &str, t: &Tool, args: &[std::ffi::OsString]) -> Result<i32> {
-    let mut cmd = data.run(name, None).inspect_err(|err| {
+    let (mut cmd, package) = data.run(name, None).inspect_err(|err| {
         let mut cmd = std::process::Command::new(&t.command);
         cmd.args(&t.args).args(args);
         if let Some(log) = Log::start(data.logging, name, &cmd, "command", false) {
@@ -119,13 +119,15 @@ pub fn invoke(data: &Catalog, name: &str, t: &Tool, args: &[std::ffi::OsString])
     cmd.args(args);
     let capture = data.logging && piped();
     let log = Log::start(data.logging, name, &cmd, "command", capture);
-    let result = if capture && log.is_some() {
-        execute(cmd, true, false, log.clone()).map(|out| out.code)
-    } else {
-        cmd.status()
-            .map(|status| status.code().unwrap_or(1))
-            .map_err(Into::into)
-    };
+    let result = super::npx::resolve(cmd, package, true).and_then(|mut cmd| {
+        if capture && log.is_some() {
+            execute(cmd, true, false, log.clone()).map(|out| out.code)
+        } else {
+            cmd.status()
+                .map(|status| status.code().unwrap_or(1))
+                .map_err(Into::into)
+        }
+    });
     if let Some(log) = log {
         log.finish(&result, capture)
     }
@@ -139,12 +141,13 @@ pub fn run(
     args: &[String],
     kind: &str,
 ) -> Result<Output> {
-    let mut cmd = data.run(name, diagnostic)?;
+    let (mut cmd, package) = data.run(name, diagnostic)?;
     cmd.args(args);
     let live = matches!(kind, "help" | "version");
     let capture = !live || piped();
     let log = Log::start(data.logging, name, &cmd, kind, capture);
-    let result = execute(cmd, live, true, log.clone().filter(|_| capture));
+    let result = super::npx::resolve(cmd, package, live)
+        .and_then(|cmd| execute(cmd, live, true, log.clone().filter(|_| capture)));
     if let Some(log) = log {
         log.finish(
             &result
@@ -157,7 +160,7 @@ pub fn run(
     result
 }
 
-fn execute(
+pub(super) fn execute(
     mut cmd: std::process::Command,
     live: bool,
     save: bool,
