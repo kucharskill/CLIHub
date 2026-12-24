@@ -80,7 +80,12 @@ fn entry(path: &str, name: &str) -> Result<(PathBuf, Option<String>)> {
     Err(format!("npx did not expose {name} on PATH").into())
 }
 
-pub fn resolve(cmd: Command, package: Option<usize>, live: bool, force: bool) -> Result<Command> {
+pub fn resolve(
+    cmd: Command,
+    package: Option<usize>,
+    live: bool,
+    mode: crate::runtime_cache::Mode<'_>,
+) -> Result<Command> {
     let Some(index) = package else { return Ok(cmd) };
     let mut args = cmd.get_args();
     let spec = args
@@ -88,33 +93,77 @@ pub fn resolve(cmd: Command, package: Option<usize>, live: bool, force: bool) ->
         .and_then(|v| v.to_str())
         .ok_or("Missing npx package")?;
     let name = spec.strip_suffix("@latest").ok_or("Invalid package")?;
-    let mut node = Command::new(cmd.get_program());
-    let mut npm = Command::new(cmd.get_program());
-    npm.args(cmd.get_args().take(index));
-    for (key, value) in cmd.get_envs() {
-        if let Some(value) = value {
-            node.env(key, value);
-            npm.env(key, value);
+    let command = || {
+        let mut child = Command::new(cmd.get_program());
+        for (key, value) in cmd.get_envs() {
+            if let Some(value) = value {
+                child.env(key, value);
+            }
         }
-    }
-    // Only this constant command crosses npm's Windows shell. Keep stdin for the tool.
-    npm.args([
-        &format!("--package={spec}"),
-        "-c",
-        r#""%npm_node_execpath%" -p process.env.PATH"#,
-    ]);
+        child
+    };
+    let key = crate::runtime_cache::key(&cmd, index)?;
     let (entry, path) = crate::runtime_cache::resolve(
-        crate::runtime_cache::key(&cmd, index),
-        npm,
-        force,
-        |cmd| prepare(cmd, live),
+        &key,
+        &cmd,
+        mode,
+        |pin| {
+            let version = match pin {
+                Some(v) => v.to_owned(),
+                None => {
+                    let mut view = command();
+                    let script =
+                        Path::new(cmd.get_args().next().unwrap()).with_file_name("npm-cli.js");
+                    view.arg(script).args([
+                        "view",
+                        spec,
+                        "version",
+                        "--json",
+                        "--prefer-online",
+                        "--loglevel=warn",
+                        "--workspaces=false",
+                    ]);
+                    let result: serde_json::Value = serde_json::from_str(&output(view, live)?)?;
+                    match result.as_array().map(Vec::as_slice) {
+                        Some([v]) => v.as_str(),
+                        None => result.as_str(),
+                        _ => None,
+                    }
+                    .ok_or("Expected one npm version")?
+                    .to_owned()
+                }
+            };
+            // A moving tag can replace files still needed by an earlier invocation.
+            if !regex_lite::Regex::new(
+                r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?$",
+            )?
+            .is_match(&version)
+            {
+                return Err("Invalid npm version".into());
+            }
+            let mut npm = command();
+            npm.args(cmd.get_args().take(index - 1)).args([
+                "--prefer-offline",
+                &format!("--package={name}@{version}"),
+                "-c",
+                r#""%npm_node_execpath%" -p process.env.PATH"#,
+            ]);
+            let full = output(npm, live)?;
+            if full.contains(['\r', '\n']) {
+                return Err("Unexpected npx PATH output".into());
+            }
+            if entry(&full, name)?.1.as_deref() != Some(version.as_str()) {
+                return Err(format!("Unexpected version of {name}").into());
+            }
+            Ok(full)
+        },
         |path| entry(path, name),
     )?;
+    let mut node = command();
     node.arg(entry).args(args).env("PATH", path);
     Ok(node)
 }
-
-fn prepare(mut npm: Command, live: bool) -> Result<String> {
+fn output(mut npm: Command, live: bool) -> Result<String> {
     let bytes = if live {
         let out = npm.stdin(Stdio::null()).stderr(Stdio::inherit()).output()?;
         if !out.status.success() {
@@ -132,9 +181,7 @@ fn prepare(mut npm: Command, live: bool) -> Result<String> {
         }
         out.stdout
     };
-    let path = std::str::from_utf8(&bytes)?.trim_end_matches(['\r', '\n']);
-    if path.contains(['\r', '\n']) {
-        return Err("Unexpected npx PATH output".into());
-    }
-    Ok(path.to_owned())
+    Ok(std::str::from_utf8(&bytes)?
+        .trim_end_matches(['\r', '\n'])
+        .to_owned())
 }

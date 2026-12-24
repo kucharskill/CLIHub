@@ -87,7 +87,9 @@ To run a separate diagnostic program, set `command` inside `version` or `help`. 
 
 Independent probes inherit the launcher's environment and use only their own arguments. Tool-specific environment overrides and fixed arguments stay with the tool. A user invocation with matching arguments still runs the original tool and does not supply the probe result.
 
-Run `chub --update NAME` to check one tool or `chub --update` to check all tools and refresh their help. The previous `--refresh` spelling still works. For tools configured to fetch the latest release, help shows the update command, the known version and the last recorded check when available. For local executables, the command only refreshes catalog information. Each automatic probe has 15 seconds and a capture limit of 64 KiB per stream. The catalog and skill omit the version until a check succeeds. Check the per-installation cache under `%TEMP%\chub\<hash>\cache.json` for the last attempt and error.
+On Windows, tools registered through the Node-based npx alias with `-y --prefer-online PACKAGE@latest` reuse the prepared package in the same working directory. After 24 hours, the next use starts a background check and runs the current version immediately. A failed check leaves it available. When a different version is ready, the next launch rebuilds the cached command once. Running processes keep their original files.
+
+Run `chub --update NAME` to check one tool immediately and wait for the result or `chub --update` to check all tools and refresh their help. The previous `--refresh` spelling still works. For tools configured to fetch the latest release, help shows the update command, the known version and the last recorded check when available. For local executables, the command only refreshes catalog information. Each automatic probe has 15 seconds and a capture limit of 64 KiB per stream. The catalog and skill omit the version until a check succeeds. Check the per-installation cache under `%TEMP%\chub\<hash>\cache.json` for the last attempt and error.
 
 ## Local diagnostics
 

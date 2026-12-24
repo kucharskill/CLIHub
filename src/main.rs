@@ -45,6 +45,48 @@ fn save_atomic(path: &Path, md: &str) -> Result<()> {
     Ok(())
 }
 
+fn background(mut child: Command) -> Result<()> {
+    // Even with null stdio, Windows can inherit extra copies of the caller's
+    // pipe handles. Readers then wait for the background process to exit.
+    #[cfg(windows)]
+    let inherited = {
+        use std::{io, os::windows::io::AsRawHandle};
+        use windows_sys::Win32::Foundation::{
+            GetHandleInformation, HANDLE_FLAG_INHERIT, SetHandleInformation,
+        };
+        [
+            io::stdin().as_raw_handle(),
+            io::stdout().as_raw_handle(),
+            io::stderr().as_raw_handle(),
+        ]
+        .into_iter()
+        .filter(|&handle| unsafe {
+            let mut flags = 0;
+            GetHandleInformation(handle, &mut flags) != 0
+                && flags & HANDLE_FLAG_INHERIT != 0
+                && SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) != 0
+        })
+        .collect::<Vec<_>>()
+    };
+
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut child, 0x08000000);
+    use std::process::Stdio;
+    let spawned = child
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    #[cfg(windows)]
+    for handle in inherited {
+        use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+        unsafe {
+            SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+        }
+    }
+    spawned.map(|_| ()).map_err(Into::into)
+}
+
 fn launch() -> Result<i32> {
     let exe = env::current_exe()?;
     let launcher = exe_name();
@@ -76,6 +118,19 @@ fn launch() -> Result<i32> {
         return Err("Invalid skill.slug".into());
     }
     let registry = metadata::Registry::new(&data, &exe, slug, date);
+    if name == "--internal-runtime" {
+        let target = args.next().ok_or("Missing target")?;
+        let target = target.to_str().ok_or("Invalid target")?;
+        let expected = args.next().ok_or("Missing runtime key")?;
+        let (cmd, package) = data.run(target, None)?;
+        npx::resolve(
+            cmd,
+            package,
+            false,
+            runtime_cache::Mode::Automatic(expected.to_str().ok_or("Invalid key")?),
+        )?;
+        return Ok(0);
+    }
     if name == "--internal-probe" {
         let target = args.next().ok_or("Missing target")?;
         let _ = registry.refresh(

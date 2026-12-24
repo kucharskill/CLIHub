@@ -119,15 +119,16 @@ pub fn invoke(data: &Catalog, name: &str, t: &Tool, args: &[std::ffi::OsString])
     cmd.args(args);
     let capture = data.logging && piped();
     let log = Log::start(data.logging, name, &cmd, "command", capture);
-    let result = super::npx::resolve(cmd, package, true, false).and_then(|mut cmd| {
-        if capture && log.is_some() {
-            execute(cmd, true, false, log.clone()).map(|out| out.code)
-        } else {
-            cmd.status()
-                .map(|status| status.code().unwrap_or(1))
-                .map_err(Into::into)
-        }
-    });
+    let result = super::npx::resolve(cmd, package, true, crate::runtime_cache::Mode::Run(name))
+        .and_then(|mut cmd| {
+            if capture && log.is_some() {
+                execute(cmd, true, false, log.clone()).map(|out| out.code)
+            } else {
+                cmd.status()
+                    .map(|status| status.code().unwrap_or(1))
+                    .map_err(Into::into)
+            }
+        });
     if let Some(log) = log {
         log.finish(&result, capture)
     }
@@ -146,7 +147,7 @@ pub fn run(
     let live = matches!(kind, "help" | "version");
     let capture = !live || piped();
     let log = Log::start(data.logging, name, &cmd, kind, capture);
-    let result = super::npx::resolve(cmd, package, live, false)
+    let result = super::npx::resolve(cmd, package, live, crate::runtime_cache::Mode::Run(name))
         .and_then(|cmd| execute(cmd, live, true, log.clone().filter(|_| capture)));
     if let Some(log) = log {
         log.finish(

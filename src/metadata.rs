@@ -8,7 +8,7 @@ use std::{
     fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 
 fn nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<String>, D::Error> {
@@ -309,18 +309,11 @@ impl<'a> Registry<'a> {
     }
     fn start(&self, name: &str, help_only: bool) {
         let mut cmd = Command::new(self.exe);
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
-        let _ = cmd
-            .arg("--internal-probe")
+        cmd.arg("--internal-probe")
             .arg(name)
-            .arg(if help_only { "help" } else { "due" })
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+            .arg(if help_only { "help" } else { "due" });
+        let _ = crate::background(cmd);
     }
-
     pub fn refresh_selected(&self, selection: Option<&str>) -> Result<()> {
         let mut refreshed = std::collections::HashSet::new();
         let tools = &self.data.tools;
@@ -341,7 +334,12 @@ impl<'a> Registry<'a> {
                 let key = crate::runtime_cache::key(&cmd, index)?;
                 if refreshed.insert(key) {
                     let _ = writeln!(std::io::stderr(), "  Refreshing npm package...");
-                    if let Err(e) = crate::npx::resolve(cmd, Some(index), false, true) {
+                    if let Err(e) = crate::npx::resolve(
+                        cmd,
+                        Some(index),
+                        false,
+                        crate::runtime_cache::Mode::Manual,
+                    ) {
                         if selection.is_some() {
                             return Err(e);
                         }

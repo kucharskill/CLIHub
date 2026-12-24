@@ -17,20 +17,24 @@ const bins = ['wrong', 'chosen', 'later'].map(id => {
   const dir = path.join(modules, '@fixture', 'cli');
   fs.mkdirSync(dir, {recursive:true});
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
-    name: id === 'wrong' ? 'different' : '@fixture/cli', bin:{other:'entry.cjs'}
+    version: id === 'later' ? '2.0.0' : '1.0.0', name: id === 'wrong' ? 'different' : '@fixture/cli', bin:{other:'entry.cjs'}
   }));
   fs.writeFileSync(path.join(dir, 'entry.cjs'), id === 'chosen' ?
     'process.stdin.pipe(process.stdout);process.stderr.write(JSON.stringify(process.argv.slice(2)));process.exitCode=17' :
     'process.exit(99)');
   return path.join(modules, '.bin');
 });
+fs.writeFileSync(path.join(cwd,'npm-cli.js'), `
+  console.log(JSON.stringify(process.env.TEST_NEW ? ['2.0.0'] : '1.0.0', null, 2));
+`);
 fs.writeFileSync(npx, [
   'const args = process.argv.slice(2);',
   'if (!args.includes("-c")) { process.stdout.write(JSON.stringify(args)); process.exit(0) }',
-  'require("node:assert/strict").deepEqual(args.slice(0,-2), ["--loglevel=warn","-y","--prefer-online","--package=@fixture/cli@latest"]);',
+  'require("node:assert/strict").deepEqual(args.slice(0,-2), ["--loglevel=warn","-y","--prefer-offline",process.env.TEST_NEW || args.includes("--package=@fixture/cli@2.0.0") ? "--package=@fixture/cli@2.0.0" : "--package=@fixture/cli@1.0.0"]);',
   'require("node:fs").appendFileSync("preparations","x");',
   'if(process.env.TEST_OFFLINE)process.exit(1);',
-  'console.log(' + JSON.stringify(bins.join(path.delimiter)) + '+ ";" + process.env.PATH);'
+  'if(process.env.TEST_NEW)while(!require("node:fs").existsSync("release"))Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,25);',
+  'console.log((args.includes("--package=@fixture/cli@2.0.0") ? '+JSON.stringify(bins[2])+' : ' + JSON.stringify(bins.join(path.delimiter)) + ')' + '+ ";" + process.env.PATH);'
 ].join('\n'));
 const flags = ['-y','--prefer-online',spec];
 const tools = {
@@ -63,10 +67,27 @@ assert.equal(records.length,1);
 const record = path.join(dir,records[0]);
 const data = JSON.parse(fs.readFileSync(record));
 assert(!data.prefix.includes(process.env.PATH));
-fs.writeFileSync(record,JSON.stringify({...data,checked:0}));
+const waitFor = fn => {
+  const end = Date.now()+8000;
+  while (!fn()) {
+    assert(Date.now()<end,'Background update timed out');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,25);
+  }
+};
+const attempt = record.replace(/\.json$/,'.attempt');
+const expire = () => {
+  fs.rmSync(attempt,{force:true});
+  fs.writeFileSync(record,JSON.stringify({...data,checked:0}));
+};
+expire();
 process.env.TEST_OFFLINE='1';
 assert.equal(run(['internal']).status,17);
+waitFor(()=>count()===4);
+assert.equal(run(['internal']).status,17);
 assert.equal(count(),4);
+assert.notEqual(run(['--update','internal']).status,0);
+assert.equal(count(),5);
+assert.equal(JSON.parse(fs.readFileSync(record)).checked,0);
 delete process.env.TEST_OFFLINE;
 assert.equal(run(['internal']).status,17);
 assert.equal(count(),5);
@@ -82,18 +103,41 @@ tools.internal.env={CHANGED:'1'};
 fs.writeFileSync(config,JSON.stringify({updatePath:'',tools}));
 assert.equal(run(['internal']).status,17);
 assert.equal(count(),8);
-const {execFile} = require('node:child_process');
 delete tools.internal.env;
 fs.writeFileSync(config,JSON.stringify({updatePath:'',tools}));
-fs.writeFileSync(record,JSON.stringify({...data,checked:0}));
-Promise.all(Array.from({length:5},()=>new Promise((resolve,reject)=>{
-  const child=execFile(exe,['internal'],{cwd,timeout:15000},error=>{
+expire();
+process.env.TEST_NEW='1';
+const release = path.join(cwd,'release');
+// Wait for EOF on both pipes, not just process exit. The updater is held at a barrier.
+const {execFile} = require('node:child_process');
+const concurrent = () => new Promise((resolve,reject)=>{
+  const child=execFile(exe,['nested'],{cwd},error=>{
     if(error?.code===17) resolve();
     else reject(error || new Error('Unexpected successful invocation'));
   });
   child.stdin.end();
-}))).then(()=>{
-  assert.equal(count(),9);
-  assert.notEqual(run(['--refresh','missing']).status,0);
-  assert.equal(count(),9);
 });
+const watchdog=setTimeout(()=>fs.writeFileSync(release,''),10000);
+Promise.all(Array.from({length:5},concurrent)).then(()=>{
+  clearTimeout(watchdog);
+  assert(!fs.existsSync(release),'Reader waited for the background process');
+  waitFor(()=>count()===9);
+  // The updater holds the writer lock until released. All readers must still run.
+  for(let i=0;i<5;i++) assert.equal(run(['internal']).status,17);
+  assert.equal(count(),9);
+  assert(fs.existsSync(record));
+  fs.writeFileSync(release,'');
+  waitFor(()=>!fs.existsSync(record));
+  delete process.env.TEST_NEW; // Rebuild must use the verified version, even if latest moves.
+  assert.equal(run(['internal']).status,99);
+  assert.equal(count(),10);
+  assert.equal(JSON.parse(fs.readFileSync(record)).version,'2.0.0');
+  assert.equal(run(['internal']).status,99);
+  assert.equal(count(),10);
+  assert.equal(run(['--update','internal']).status,0);
+  assert(!fs.existsSync(record));
+  assert.equal(run(['nested']).status,17);
+  assert.equal(count(),12);
+  assert.notEqual(run(['--refresh','missing']).status,0);
+  assert.equal(count(),12);
+}).finally(()=>{clearTimeout(watchdog);if(!fs.existsSync(release))fs.writeFileSync(release,'')});
