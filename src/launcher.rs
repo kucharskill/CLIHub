@@ -1,0 +1,145 @@
+use crate::{Catalog, Result, Tool, npx};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    process::Command,
+};
+fn extra_dir(value: &str) -> Option<PathBuf> {
+    if let Some((key, rest)) = value.strip_prefix('%').and_then(|v| v.split_once('%')) {
+        let mut path = env::var_os(key)?;
+        path.push(rest);
+        Some(path.into())
+    } else {
+        Some(value.into())
+    }
+}
+
+pub(crate) struct Chain<'a> {
+    pub(crate) program: &'a str,
+    pub(crate) steps: Vec<&'a Tool>,
+    pub(crate) extra: Vec<String>,
+}
+
+impl Catalog {
+    pub(crate) fn chain<'a>(&'a self, mut name: &'a str) -> std::result::Result<Chain<'a>, String> {
+        let mut steps = Vec::new();
+        let mut extra = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(t) = self.tools.get(name) {
+            if !seen.insert(name) {
+                return Err(format!("Circular command reference at {name:?}."));
+            }
+            steps.push(t);
+            extra.extend_from_slice(&t.search_path);
+            if name == t.command {
+                break;
+            }
+            name = &t.command;
+        }
+        Ok(Chain {
+            program: name,
+            steps,
+            extra,
+        })
+    }
+
+    pub(crate) fn run(
+        &self,
+        name: &str,
+        diagnostic: Option<&str>,
+    ) -> Result<(Command, Option<usize>)> {
+        let mut chain = self.chain(diagnostic.unwrap_or(name))?;
+        if diagnostic.is_some() {
+            chain.extra.extend_from_slice(&self.tools[name].search_path);
+        }
+        let file = search(chain.program, &chain.extra).map_err(|reason| {
+            format!(
+                "Currently unavailable. {} Check PATH and searchPath.",
+                chain_error(diagnostic.unwrap_or(name), &chain.steps, &reason)
+            )
+        })?;
+        let mut cmd = Command::new(&file);
+        let mut package = None;
+        for (i, step) in chain.steps.iter().enumerate().rev() {
+            cmd.envs(&step.env);
+            let extra = if i == 0 {
+                &[][..]
+            } else {
+                step.alias_args.as_slice()
+            };
+            if step.command == "npx" && npx::matches(&cmd, &step.args) {
+                package = Some(cmd.get_args().len() + 2);
+            }
+            for arg in step.args.iter().chain(extra) {
+                if let Some(rel) = arg.strip_prefix("{commandDir}/") {
+                    cmd.arg(file.with_file_name(rel));
+                } else {
+                    cmd.arg(arg);
+                }
+            }
+        }
+        Ok((cmd, package))
+    }
+}
+
+pub(crate) fn chain_error(name: &str, steps: &[&Tool], reason: &str) -> String {
+    if steps.len() < 2 {
+        return reason.to_owned();
+    }
+    let alias = if steps.len() == 2 {
+        name
+    } else {
+        &steps[0].command
+    };
+    format!("Command {alias:?} not found. {reason}")
+}
+
+fn candidates(program: &str) -> Vec<String> {
+    let path = Path::new(program);
+    let exact = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            let extensions = env::var("PATHEXT").unwrap_or_default();
+            let extensions = if extensions.trim().is_empty() {
+                ".COM;.EXE;.BAT;.CMD"
+            } else {
+                &extensions
+            };
+            extensions.split(';').any(|item| {
+                item.trim()
+                    .strip_prefix('.')
+                    .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+            })
+        });
+    if cfg!(windows) && !exact {
+        vec![
+            format!("{program}.exe"),
+            format!("{program}.cmd"),
+            format!("{program}.bat"),
+            program.to_owned(),
+        ]
+    } else {
+        vec![program.to_owned()]
+    }
+}
+
+pub(crate) fn search(program: &str, extra: &[String]) -> std::result::Result<PathBuf, String> {
+    let path = Path::new(program);
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(program);
+    let reason = format!("Command {name:?} not found.");
+    if !path.is_absolute() && path.as_os_str() != name {
+        return Err(reason);
+    }
+    let names = candidates(name);
+    let find = |dir: &Path| names.iter().map(|n| dir.join(n)).find(|p| p.is_file());
+    if path.is_absolute() {
+        return find(path.parent().ok_or("Missing program name")?).ok_or(reason);
+    }
+    let paths = env::var_os("PATH").unwrap_or_default();
+    env::split_paths(&paths)
+        .chain(extra.iter().filter_map(|s| extra_dir(s)))
+        .filter(|dir| dir.is_absolute())
+        .find_map(|dir| find(&dir))
+        .ok_or(reason)
+}

@@ -1,0 +1,231 @@
+use crate::{
+    INTRO, VERSION, exe_name,
+    launcher::{chain_error, search},
+    metadata, update,
+};
+use serde::Deserialize;
+use std::{collections::BTreeMap, env, io::IsTerminal};
+#[derive(Deserialize)]
+pub(crate) struct Tool {
+    pub(crate) command: String,
+    #[serde(default, rename = "searchPath")]
+    pub(crate) search_path: Vec<String>,
+    #[serde(default)]
+    pub(crate) args: Vec<String>,
+    #[serde(default, rename = "aliasArgs")]
+    pub(crate) alias_args: Vec<String>,
+    #[serde(default)]
+    pub(crate) env: BTreeMap<String, String>,
+    pub(crate) description: String,
+    #[serde(default)]
+    pub(crate) tags: Vec<String>,
+    #[serde(default)]
+    pub(crate) skill: String,
+    pub(crate) version: Option<metadata::Version>,
+    pub(crate) help: Option<metadata::Help>,
+}
+
+#[derive(Default, Deserialize)]
+pub(crate) struct Skill {
+    pub(crate) slug: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Catalog {
+    #[serde(default)]
+    pub(crate) logging: bool,
+    #[serde(default)]
+    pub(crate) skill: Skill,
+    #[serde(rename = "updatePath", default)]
+    pub(crate) update_path: serde_json::Value,
+    pub(crate) tools: BTreeMap<String, Tool>,
+}
+
+pub(crate) fn valid_slug(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && !s.contains("--")
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !matches!(s, "con" | "prn" | "aux" | "nul")
+        && !(s.len() == 4
+            && (s.starts_with("com") || s.starts_with("lpt"))
+            && s.as_bytes()[3].is_ascii_digit())
+}
+
+// Only scan the original text. Inserted values are always literal.
+fn render_text(text: &str, variables: &[(&str, &str)]) -> String {
+    let mut parts = text.split('{');
+    let mut output = String::with_capacity(text.len());
+    output.push_str(parts.next().unwrap_or_default());
+    for part in parts {
+        if let Some((key, tail)) = part.split_once('}')
+            && let Some((_, value)) = variables.iter().find(|(name, _)| *name == key)
+        {
+            output.push_str(value);
+            output.push_str(tail);
+        } else {
+            output.push('{');
+            output.push_str(part);
+        }
+    }
+    output
+}
+
+pub(crate) struct ToolText<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) slug: &'a str,
+    pub(crate) version: Option<&'a str>,
+    pub(crate) command: String,
+    pub(crate) tags: String,
+}
+
+impl<'a> ToolText<'a> {
+    pub(crate) fn new(
+        tool: &'a Tool,
+        name: &'a str,
+        slug: &'a str,
+        entry: Option<&'a metadata::Entry>,
+    ) -> Self {
+        let version = match &tool.version {
+            Some(metadata::Version::Fixed(v)) => Some(v.as_str()),
+            Some(metadata::Version::Dynamic(_)) => entry.and_then(|e| e.version.as_deref()),
+            None => None,
+        };
+        Self {
+            name,
+            slug,
+            version,
+            command: format!("{} {name}", exe_name()),
+            tags: tool.tags.join(", "),
+        }
+    }
+
+    pub(crate) fn render(&self, value: &str) -> String {
+        render_text(
+            value,
+            &[
+                ("process.name", exe_name()),
+                ("process.version", VERSION),
+                ("tool.name", self.name),
+                ("tool.version", self.version.unwrap_or_default()),
+                ("tool.command", &self.command),
+                ("tool.tags", &self.tags),
+                ("skill.slug", self.slug),
+            ],
+        )
+    }
+}
+
+impl Catalog {
+    pub(crate) fn render(
+        &self,
+        slug: &str,
+        date: &str,
+        cache: &metadata::Cache,
+    ) -> (String, String) {
+        let mut groups = BTreeMap::<&str, Vec<String>>::new();
+        let launcher = exe_name();
+        let mut list = format!(
+            "Available commands via {launcher} NAME [ARGS...] (e.g. {launcher} node --version)\nRun {launcher} NAME --help for usage, agent tips and recent successful and failed calls when available.\n\n",
+        );
+        let mut available = BTreeMap::new();
+        let color = std::io::stdout().is_terminal()
+            && env::var_os("NO_COLOR").is_none()
+            && env::var("TERM").as_deref() != Ok("dumb");
+        for (i, (name, t)) in self.tools.iter().enumerate() {
+            let reason = match self.chain(name) {
+                Err(err) => Some(err),
+                Ok(chain) => available
+                    .entry((chain.program, chain.extra))
+                    .or_insert_with_key(|(program, extra)| search(program, extra).err())
+                    .as_ref()
+                    .map(|err| chain_error(name, &chain.steps, err)),
+            };
+            let (gray, reset) = if color && reason.is_some() {
+                ("\x1b[90m", "\x1b[0m")
+            } else {
+                ("", "")
+            };
+            let entry = cache.tools.get(name);
+            let text = ToolText::new(t, name, slug, entry);
+            let command = &text.command;
+            let tags = &text.tags;
+            let version = text.version;
+            let description = text.render(&t.description);
+            let description = match reason {
+                Some(reason) => format!("Currently unavailable. {reason} {description}"),
+                None => description,
+            };
+            let version = version.map(|v| format!(" ({v})")).unwrap_or_default();
+            list.push_str(&format!(
+                "{gray}[{}] {command}{version} [{tags}] {description}{reset}\n",
+                self.tools.len() - i
+            ));
+            let mut line = format!("- `{command}`{version} {description}");
+            if !t.skill.is_empty() {
+                line.push(' ');
+                line.push_str(&text.render(&t.skill));
+            }
+            let help = match &t.help {
+                Some(metadata::Help::Fixed { text }) => Some(text.as_str()),
+                _ => entry.and_then(|e| e.help.as_deref()),
+            };
+            if let Some(help) = help {
+                let help = text.render(help);
+                let fence = "`"
+                    .repeat(3.max(1 + help.split(|c| c != '`').map(str::len).max().unwrap_or(0)));
+                line.push_str(&format!("\n\n{fence}text\n{help}\n{fence}\n"));
+            }
+            groups
+                .entry(t.tags.first().map_or("Other", String::as_str))
+                .or_default()
+                .push(line);
+        }
+        let mut md = format!(
+            "---\nname: '{slug}'\ndescription: {INTRO} Use {launcher} to find and run a local utility before searching PATH or installing software.\n---\n\n# CLI Hub\n\n{launcher} {VERSION}\nSkill updated (UTC): {date}\n\n{INTRO}\n\n\
+             Before using this copy, run `{launcher}` without arguments. Compare its `Skill updated (UTC)` value with the one above. If they differ, update your installed copy from the listed file or the Markdown printed by `{launcher} --skill`. Read the updated instructions before continuing.\n\n\
+             Recommended addition to the global `AGENTS.md` file\n\n\
+             > When looking for a system command, run `{launcher}` without arguments to check CLI Hub first. Run a listed tool with `{launcher} NAME [ARGS...]`.\n\n\
+             Pass native arguments and check the exit code and expected output before reporting success.\n"
+        );
+        if update::local_source(&self.update_path).is_some() {
+            md.push_str("\nIf the global `AGENTS.md` assigns a CLI-HUB maintainer, send that maintainer reports of command failures and requests for additional tools. Include the command name and a short description of the problem or use case. Omit secrets.\n");
+        }
+        for (tag, lines) in groups {
+            md.push_str(&format!("\n## {tag}\n\n{}\n", lines.join("\n")));
+        }
+        (list, md)
+    }
+}
+
+#[test]
+fn skill_slug_is_one_safe_directory() {
+    for s in [
+        "",
+        "..",
+        "../escape",
+        "a/b",
+        "nul",
+        "con",
+        "foo--bar",
+        "a:b",
+    ] {
+        assert!(!valid_slug(s));
+    }
+    assert!(valid_slug("cli-hub"));
+}
+
+#[test]
+fn template_values_are_literal() {
+    let vars = [("tool.name", "{process.name}"), ("process.name", "dev")];
+    assert_eq!(
+        render_text(
+            r#"{"x":"{tool.name}{process.name}"} {env.PATH} {unclosed"#,
+            &vars
+        ),
+        r#"{"x":"{process.name}dev"} {env.PATH} {unclosed"#
+    );
+}
