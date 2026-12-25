@@ -13,6 +13,7 @@ use std::{
 };
 
 const WEEK: Duration = Duration::from_secs(7 * 86400);
+const INSTALL_ID_LEN: usize = 6;
 const NODE: &str = "https://nodejs.org/dist";
 const BUN: &str = "https://github.com/oven-sh/bun/releases/download";
 const BUN_API: &str = "https://api.github.com/repos/oven-sh/bun/releases/latest";
@@ -129,7 +130,10 @@ fn install(
     if digest(archive)? != release.sha {
         return Err(format!("{name} archive checksum mismatch").into());
     }
-    let stage = tempfile::Builder::new().prefix("v-").tempdir_in(dir)?;
+    let stage = tempfile::Builder::new()
+        .prefix("v-")
+        .rand_bytes(INSTALL_ID_LEN)
+        .tempdir_in(dir)?;
     let tar = PathBuf::from(env::var_os("SystemRoot").ok_or("Missing SystemRoot")?)
         .join("System32/tar.exe");
     let status = Command::new(tar)
@@ -169,6 +173,52 @@ fn install(
     )?;
     let _ = stage.keep();
     Ok(exe)
+}
+
+// Called under install.lock, after the old executable handle has been released.
+fn cleanup_versions(dir: &Path, name: &str, selected: &Path) {
+    if active(dir, name).as_deref() != Some(selected) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let id = entry.file_name();
+        let Some(id) = id.to_str() else { continue };
+        let Some(suffix) = id
+            .strip_prefix("v-")
+            .or_else(|| id.strip_prefix("retired-"))
+        else {
+            continue;
+        };
+        if suffix.len() != INSTALL_ID_LEN
+            || !suffix.bytes().all(|c| c.is_ascii_alphanumeric())
+            || selected
+                .parent()
+                .is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
+            || !entry.file_type().is_ok_and(|t| t.is_dir())
+        {
+            continue;
+        }
+        #[cfg(windows)]
+        if !entry
+            .metadata()
+            .is_ok_and(|m| std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 == 0)
+        {
+            continue;
+        }
+        // A partial deletion can leave files even after the executable is gone.
+        let retired = dir.join(format!("retired-{suffix}"));
+        if id.starts_with("v-") {
+            let exe = path.join(format!("{name}.exe"));
+            if idle(&exe).is_err() || fs::rename(&path, &retired).is_err() {
+                continue;
+            }
+        }
+        let _ = fs::remove_dir_all(retired);
+    }
 }
 
 fn ensure_at(
@@ -221,6 +271,9 @@ fn ensure_at(
         fetch(&release.url, &archive, "268435456")?;
         install(dir, name, current.as_deref(), release, &archive)
     })();
+    if let Ok(selected) = &attempt {
+        cleanup_versions(dir, name, selected);
+    }
     attempt.or_else(|e| current.ok_or(e))
 }
 
@@ -259,6 +312,43 @@ pub fn environment(cmd: &mut Command, node: &Path, bun: Option<&Path>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cleanup_preserves_selected_busy_and_unrelated_files() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        for id in [
+            "v-abc123",
+            "v-def456",
+            "v-other",
+            "v-xyz789",
+            "retired-old123",
+        ] {
+            fs::create_dir(root.join(id))?;
+            fs::write(root.join(id).join("data"), b"keep")?;
+        }
+        let selected = root.join("v-abc123/bun.exe");
+        let old = root.join("v-def456/bun.exe");
+        fs::write(&selected, b"new")?;
+        fs::write(&old, b"old")?;
+        fs::write(root.join("current"), "v-def456")?;
+        cleanup_versions(root, "bun", &selected);
+        assert!(old.exists());
+        fs::write(root.join("current"), "v-abc123")?;
+        #[cfg(windows)]
+        {
+            let _busy = fs::File::open(&old)?;
+            cleanup_versions(root, "bun", &selected);
+            assert!(old.exists());
+        }
+        cleanup_versions(root, "bun", &selected);
+        assert!(selected.exists());
+        assert!(!root.join("v-def456").exists());
+        assert!(!root.join("retired-def456").exists());
+        assert!(!root.join("retired-old123").exists());
+        assert!(root.join("v-other/data").exists());
+        assert!(root.join("v-xyz789/data").exists());
+        Ok(())
+    }
     #[test]
     fn only_due_idle_engines_check_and_failures_preserve_current() -> Result<()> {
         let dir = tempfile::tempdir()?;
