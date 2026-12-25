@@ -139,6 +139,23 @@ fn display_command(line: &str, launcher: &str) -> String {
     }
 }
 
+// Node's spec reporter writes failures to stdout. Never echo test data.
+fn node_failures(lines: std::str::Lines<'_>) -> Option<String> {
+    let mut report = String::new();
+    for line in lines.filter(|s| s.contains("\"stdout\"")) {
+        let row: Value = serde_json::from_str(line).ok()?;
+        if row["event"] == "stdout" {
+            report.push_str(row["text"].as_str()?);
+        }
+    }
+    let count = report
+        .lines()
+        .rev()
+        .find_map(|s| s.strip_prefix("ℹ fail "))?;
+    let count = count.parse::<std::num::NonZeroU32>().ok()?;
+    Some(format!("Node test failures: {count} (see stdout)"))
+}
+
 fn read(path: &Path, name: &str) -> Option<Call> {
     let raw = fs::read_to_string(path).ok()?;
     let mut lines = raw.lines();
@@ -174,7 +191,7 @@ fn read(path: &Path, name: &str) -> Option<Call> {
             diagnostic.push_str(err);
         } else {
             code?;
-            for line in lines {
+            for line in lines.clone() {
                 if !line.contains("\"stderr\"") {
                     continue;
                 }
@@ -182,6 +199,12 @@ fn read(path: &Path, name: &str) -> Option<Call> {
                 if row["event"] == "stderr" {
                     diagnostic.push_str(row["text"].as_str()?);
                 }
+            }
+            if name == "node"
+                && diagnostic.trim().is_empty()
+                && let Some(summary) = node_failures(lines)
+            {
+                diagnostic = summary;
             }
         }
         errors = diagnostics(&diagnostic);
@@ -259,6 +282,21 @@ pub fn write(name: &str, out: &mut impl Write) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{diagnostics, display_command};
+
+    #[test]
+    fn node_spec_reports_only_failed_count() {
+        let report = r#"{"event":"stdout","text":"✖ private test data\nℹ fa"}
+{"event":"stdout","text":"il 3\r\nℹ skipped 0\n"}"#;
+        let summary = super::node_failures(report.lines()).unwrap();
+        assert_eq!(
+            diagnostics(&summary),
+            ["Node test failures: 3 (see stdout)"]
+        );
+        for text in ["ℹ fail 0", "ℹ fail 1 private", "ordinary output"] {
+            let row = serde_json::json!({"event":"stdout","text":text}).to_string();
+            assert!(super::node_failures(row.lines()).is_none());
+        }
+    }
 
     #[test]
     fn shortens_only_the_launcher() {
