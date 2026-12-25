@@ -207,7 +207,7 @@ pub fn prepare(
     let mut node = command(cmd);
     node.arg(entry)
         .args(cmd.get_args().skip(index + 1))
-        .env("PATH", path);
+        .env("PATH", crate::launcher::search_path(path.as_ref())?);
     Ok((node, prepared))
 }
 fn output(mut npm: Command, live: bool) -> Result<String> {

@@ -4,6 +4,21 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+pub(crate) fn native_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(value) = path.to_str()
+        && value.contains('/')
+        && !value.contains("://")
+    {
+        return PathBuf::from(value.replace('/', "\\"));
+    }
+    path
+}
+
+pub(crate) fn search_path(value: &std::ffi::OsStr) -> Result<std::ffi::OsString> {
+    Ok(env::join_paths(env::split_paths(value).map(native_path))?)
+}
+
 fn extra_dir(value: &str) -> Option<PathBuf> {
     if let Some((key, rest)) = value.strip_prefix('%').and_then(|v| v.split_once('%')) {
         let mut path = env::var_os(key)?;
@@ -82,7 +97,13 @@ impl Catalog {
         let mut cmd = Command::new(&file);
         let mut package = None;
         for (i, step) in chain.steps.iter().enumerate().rev() {
-            cmd.envs(&step.env);
+            for (key, value) in &step.env {
+                if key.eq_ignore_ascii_case("PATH") {
+                    cmd.env(key, search_path(value.as_ref())?);
+                } else {
+                    cmd.env(key, value);
+                }
+            }
             let extra = if i == 0 {
                 &[][..]
             } else {

@@ -18,7 +18,7 @@ const NODE: &str = "https://nodejs.org/dist";
 const BUN_API: &str = "https://api.github.com/repos/oven-sh/bun/releases/latest";
 
 fn root() -> PathBuf {
-    env::temp_dir().join(crate::exe_name())
+    crate::launcher::native_path(env::temp_dir()).join(crate::exe_name())
 }
 
 struct Release {
@@ -401,7 +401,7 @@ impl Engines {
             .iter()
             .map(|p| p.parent().unwrap().to_owned())
             .collect::<Vec<_>>();
-        paths.extend(env::split_paths(&base));
+        paths.extend(env::split_paths(&base).map(crate::launcher::native_path));
         cmd.env("PATH", env::join_paths(paths)?)
             .env("UV_CACHE_DIR", dir.join("cache").join("uv"))
             .env("NPM_CONFIG_CACHE", dir.join("cache").join("npm"))

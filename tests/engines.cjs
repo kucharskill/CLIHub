@@ -58,10 +58,15 @@ try{
   }
   assert.equal(call('node','-p',"process.env.PATH.split(';')[2]"),uv);
   // An unrelated executable and its child must see the same private tools.
-  cfg.tools.external={command:process.execPath,description:'native fixture',env:{Path:cwd+';'+env.PATH}};
+  cfg.tools.external={command:process.execPath,description:'native fixture',env:{Path:cwd.replaceAll('\\','/')+';'+env.PATH,URL_TEST:'https://example.org/a/b'}};
   fs.writeFileSync(config,JSON.stringify(cfg));
   const inherited=JSON.parse(call('external','-p','JSON.stringify(process.env.PATH.split(";"))'));
   assert.deepEqual(inherited,[node,bun,uv,cwd,env.PATH]);
+  assert.equal(call('external','-p','process.env.URL_TEST'),'https://example.org/a/b');
+  const mixed={...env,TEMP:process.env.TEMP.replaceAll('\\','/'),TMP:process.env.TEMP.replaceAll('\\','/')};
+  const paths=spawnSync(exe,['external','-p','JSON.stringify([process.env.PATH,process.env.UV_CACHE_DIR,process.env.NPM_CONFIG_CACHE,process.env.BUN_INSTALL_CACHE_DIR,process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH])'],{cwd,env:mixed,encoding:'utf8'});
+  assert.equal(paths.status,0,paths.stderr);
+  assert.ok(JSON.parse(paths.stdout).every(p=>!p.includes('/')));
   const grandchild=call('external','-p',`require('node:child_process').execFileSync('uvx.exe',['-p','process.execPath'],{encoding:'utf8'}).trim()`);
   assert.equal(grandchild,path.join(uv,'uvx.exe'));
   cfg.tools.example={command:'npx',args,description:'fixture',version:{args:['-v']},help:{command:'npx',args:[...args,'-h']}};

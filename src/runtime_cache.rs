@@ -160,7 +160,7 @@ pub fn resolve(
         }
         let cwd = env::current_dir().ok()?;
         let mut paths = vec![r.bin];
-        paths.extend(cwd.ancestors().map(|p| p.join("node_modules/.bin")));
+        paths.extend(cwd.ancestors().map(|p| p.join("node_modules").join(".bin")));
         if let Some(gyp) = r
             .gyp
             .filter(|p| p.is_absolute() && p.ends_with("node-gyp-bin"))
