@@ -137,14 +137,23 @@ pub fn check(
 
 pub fn resolve(cmd: Command, package: Option<usize>, live: bool, target: &str) -> Result<Command> {
     let Some(index) = package else { return Ok(cmd) };
-    let name = crate::runtime_cache::package(&cmd, index)?;
-    let (entry, path) = crate::runtime_cache::resolve(
+    prepare(&cmd, index, live, target).map(|(cmd, _)| cmd)
+}
+
+pub fn prepare(
+    cmd: &Command,
+    index: usize,
+    live: bool,
+    target: &str,
+) -> Result<(Command, Option<jiff::Timestamp>)> {
+    let name = crate::runtime_cache::package(cmd, index)?;
+    let (entry, path, prepared) = crate::runtime_cache::resolve(
         name,
         target,
-        &cmd,
+        cmd,
         || {
-            let version = latest(&cmd, name, live)?;
-            let mut npm = command(&cmd);
+            let version = latest(cmd, name, live)?;
+            let mut npm = command(cmd);
             npm.args(cmd.get_args().take(index - 1)).args([
                 "--prefer-offline",
                 &format!("--package={name}@{version}"),
@@ -162,11 +171,11 @@ pub fn resolve(cmd: Command, package: Option<usize>, live: bool, target: &str) -
         },
         |path| entry(path, name),
     )?;
-    let mut node = command(&cmd);
+    let mut node = command(cmd);
     node.arg(entry)
         .args(cmd.get_args().skip(index + 1))
         .env("PATH", path);
-    Ok(node)
+    Ok((node, prepared))
 }
 fn output(mut npm: Command, live: bool) -> Result<String> {
     let bytes = if live {

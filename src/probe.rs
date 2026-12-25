@@ -108,18 +108,41 @@ fn piped() -> bool {
     !io::stdin().is_terminal() && !io::stdout().is_terminal() && !io::stderr().is_terminal()
 }
 
-pub fn invoke(data: &Catalog, name: &str, t: &Tool, args: &[std::ffi::OsString]) -> Result<i32> {
+pub fn log_failure(
+    data: &Catalog,
+    name: &str,
+    t: &Tool,
+    args: &[std::ffi::OsString],
+    error: String,
+) {
+    let mut cmd = std::process::Command::new(&t.command);
+    cmd.args(&t.args).args(args);
+    if let Some(log) = Log::start(data.logging, name, &cmd, "command", false) {
+        log.finish(&Err(error.into()), false);
+    }
+}
+
+pub fn invoke(
+    data: &Catalog,
+    name: &str,
+    t: &Tool,
+    args: &[std::ffi::OsString],
+    prepared: Option<std::process::Command>,
+) -> Result<i32> {
     let (mut cmd, package) = data.run(name, None).inspect_err(|err| {
-        let mut cmd = std::process::Command::new(&t.command);
-        cmd.args(&t.args).args(args);
-        if let Some(log) = Log::start(data.logging, name, &cmd, "command", false) {
-            log.finish(&Err(err.to_string().into()), false);
-        }
+        log_failure(data, name, t, args, err.to_string());
     })?;
     cmd.args(args);
     let capture = data.logging && piped();
     let log = Log::start(data.logging, name, &cmd, "command", capture);
-    let result = super::npx::resolve(cmd, package, true, name).and_then(|mut cmd| {
+    let resolved = match prepared {
+        Some(mut node) => {
+            node.args(args);
+            Ok(node)
+        }
+        None => super::npx::resolve(cmd, package, true, name),
+    };
+    let result = resolved.and_then(|mut cmd| {
         if capture && log.is_some() {
             execute(cmd, true, false, log.clone()).map(|out| out.code)
         } else {

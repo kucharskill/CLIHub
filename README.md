@@ -72,7 +72,9 @@ With logging enabled, help also displays up to ten distinct failed calls and ten
 
 Set `version.args` to the arguments that print a version. The first capture group of `pattern` selects the version from stdout or stderr. Without a pattern, the entire trimmed output must be a number or a dotted numeric version. Add `"help": ["--help"]` only for short, shareable help. CLI Hub includes that output verbatim in the skill. Choose arguments that are safe to run unattended.
 
-The first ordinary use of a configured tool starts a background check. Its next check runs on use after 24 hours or after changes to the command, fixed arguments, environment settings or probe definitions. Help follows version changes. Tools with help alone refresh it on the same daily schedule. Listing the catalog reads cached results.
+When CLI Hub prepares a shared npm package, it reads the configured versions and help for every command registered directly against that package and updates the skill before running your command. This includes a first call with `--help`. Subsequent calls reuse the results until the package is prepared again or a command definition changes.
+
+For other tools, the first ordinary use starts a background check. Its next check runs on use after 24 hours or after changes to the command, fixed arguments, environment settings or probe definitions. Help follows version changes. Tools with help alone refresh it on the same daily schedule. Listing the catalog reads cached results.
 
 By default, probes use the tool's command, fixed arguments and environment settings. Running the exact probe arguments yourself also updates the cache. Both `"help": ["--help"]` and `"help": {"args": ["--help"]}` work.
 

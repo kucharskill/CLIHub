@@ -190,4 +190,50 @@ Promise.all(Array.from({length:5},concurrent)).then(()=>{
   assert.equal(count(),5);
   assert.notEqual(run(['--refresh','missing']).status,0);
   assert.equal(count(),5);
+  // One cold help request must populate both tools before returning.
+  const calls = path.join(cwd,'npx-probes.txt');
+  const script = `
+    const [tool,arg] = process.argv.slice(2);
+    if (arg === '-v' || arg === '-h') {
+      require('node:fs').appendFileSync(${JSON.stringify(calls)},tool+arg+' ');
+      console.log(arg === '-v' ? require('./package.json').version : tool+' usage');
+    } else process.exit(23);
+  `;
+  for (const bin of [bins[1],bins[2]])
+    fs.writeFileSync(path.join(bin,'..','@fixture','cli','entry.cjs'),script);
+  for (const id of ['one','two'])
+    tools[id]={...tool('npx',[...flags,id]),version:{args:['-v']},help:['-h']};
+  fs.writeFileSync(config,JSON.stringify({updatePath:'',logging:false,tools}));
+  fs.unlinkSync(record);
+  const diagnostics=()=>fs.readFileSync(calls,'utf8');
+  const pass='one-v one-h two-v two-h ';
+  const first=run(['one','--help']);
+  assert.equal(first.status,0,String(first.stderr));
+  assert.match(String(first.stdout),/Version: 1\.0\.0/);
+  assert.match(String(first.stdout),/one usage/);
+  assert.equal(diagnostics(),pass);
+  assert.equal(count(),6);
+  assert.match(fs.readFileSync(path.join(root,'skills','SKILL.md'),'utf8'),/two usage/);
+  const catalog=read();
+  catalog.tools.two.checked=1;
+  fs.writeFileSync(meta,JSON.stringify(catalog));
+  assert.equal(run(['two']).status,23);
+  assert.equal(run(['one','--help']).status,0);
+  assert.equal(diagnostics(),pass);
+  assert.equal(read().tools.two.checked,1);
+  delete catalog.tools.two;
+  fs.writeFileSync(meta,JSON.stringify(catalog));
+  assert.equal(run(['one']).status,23);
+  assert.equal(diagnostics(),pass+'two-v two-h ');
+  assert.equal(count(),6);
+  process.env.TEST_NEW='1';
+  expire();
+  assert.equal(run(['two']).status,23);
+  waitFor(()=>!fs.existsSync(record));
+  assert.equal(count(),6);
+  assert.equal(diagnostics(),pass+'two-v two-h ');
+  assert.equal(run(['one']).status,23);
+  assert.equal(read().tools.two.version,'2.0.0');
+  assert.equal(diagnostics(),pass+'two-v two-h '+pass);
+  assert.equal(count(),7);
 }).finally(()=>{clearTimeout(watchdog);if(!fs.existsSync(release))fs.writeFileSync(release,'')});

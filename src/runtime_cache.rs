@@ -9,6 +9,7 @@ use std::{env, fs, path::PathBuf, process::Command};
 #[derive(Serialize, Deserialize)]
 struct Record {
     checked: i64,
+    prepared: Option<jiff::Timestamp>,
     bin: PathBuf,
     gyp: Option<PathBuf>,
     entry: PathBuf,
@@ -31,6 +32,11 @@ fn location(key: &str) -> PathBuf {
         .join(exe_name())
         .join("runtime")
         .join(format!("{key}.json"))
+}
+
+pub fn prepared(cmd: &Command, index: usize) -> Option<jiff::Timestamp> {
+    let r = read(&location(&key(cmd, index).ok()?))?;
+    Some(r.prepared.unwrap_or(jiff::Timestamp::UNIX_EPOCH))
 }
 
 pub fn last_check(cmd: &Command, index: usize) -> Option<i64> {
@@ -128,7 +134,7 @@ pub fn resolve(
     cmd: &Command,
     prepare: impl FnOnce() -> Result<String>,
     lookup: impl Fn(&str) -> Result<(PathBuf, Option<String>)>,
-) -> Result<(PathBuf, String)> {
+) -> Result<(PathBuf, String, Option<jiff::Timestamp>)> {
     let key = hash(package);
     let file = location(&key);
     let lock_path = file.with_extension("lock");
@@ -161,7 +167,11 @@ pub fn resolve(
             paths.push(gyp);
         }
         let prefix = env::join_paths(paths).ok()?.into_string().ok()?;
-        Some((entry, format!("{prefix};{}", base?)))
+        Some((
+            entry,
+            format!("{prefix};{}", base?),
+            Some(r.prepared.unwrap_or(jiff::Timestamp::UNIX_EPOCH)),
+        ))
     };
     if let Some(found) = hit() {
         let _ = schedule(&lock_path, &key, target);
@@ -176,11 +186,14 @@ pub fn resolve(
     guard.set_modified(std::time::SystemTime::now())?;
     let full = prepare()?;
     let (entry, version) = lookup(&full)?;
+    let mut prepared = None;
     if let Some(prefix) = base.and_then(|base| full.strip_suffix(base)?.strip_suffix(';'))
         && let Some(bin) = env::split_paths(prefix).find(|p| shared_bin(p, package, &entry))
         && let Some(version) = version
     {
+        prepared = Some(jiff::Timestamp::now());
         let record = Record {
+            prepared,
             checked: jiff::Timestamp::now().as_second(),
             bin,
             gyp: env::split_paths(prefix).find(|p| p.is_absolute() && p.ends_with("node-gyp-bin")),
@@ -189,7 +202,7 @@ pub fn resolve(
         };
         save_atomic(&file, &serde_json::to_string(&record)?)?;
     }
-    Ok((entry, full))
+    Ok((entry, full, prepared))
 }
 #[test]
 fn refresh_boundary() {

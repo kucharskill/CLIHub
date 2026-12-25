@@ -84,6 +84,7 @@ impl Tool {
 #[derive(Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Entry {
     signature: String,
+    prepared: Option<jiff::Timestamp>,
     checked: Option<i64>,
     pub version: Option<String>,
     error: Option<String>,
@@ -370,6 +371,16 @@ impl<'a> Registry<'a> {
         Ok(())
     }
     pub fn refresh(&self, name: &str, force: bool, help_only: bool) -> Result<()> {
+        self.refresh_entry(name, force, help_only, None)
+    }
+
+    fn refresh_entry(
+        &self,
+        name: &str,
+        force: bool,
+        help_only: bool,
+        prepared: Option<jiff::Timestamp>,
+    ) -> Result<()> {
         let progress = |message: &str| {
             if force {
                 let _ = writeln!(std::io::stderr(), "  {message}");
@@ -382,7 +393,9 @@ impl<'a> Registry<'a> {
         }
         fs::create_dir_all(&self.root)?;
         let guard = lock(&self.root.join(format!("{}.lock", hash(name))))?;
-        if force {
+        if prepared.is_some() {
+            guard.lock()?;
+        } else if force {
             if guard.try_lock().is_err() {
                 progress("Waiting for another refresh...");
                 guard.lock()?;
@@ -391,7 +404,11 @@ impl<'a> Registry<'a> {
             guard.try_lock()?;
         }
         let mut entry = self.snapshot()?.0.tools.remove(name).unwrap_or_default();
-        if !force && !entry.due(t) {
+        if let Some(stamp) = prepared {
+            if entry.prepared == Some(stamp) {
+                return Ok(());
+            }
+        } else if !force && !entry.due(t) {
             return Ok(());
         }
         let original = entry.clone();
@@ -413,7 +430,7 @@ impl<'a> Registry<'a> {
             }
         }
         if let Some((command, args)) = t.help_probe()
-            && (force || t.version_probe().is_none() || entry.help_due())
+            && (prepared.is_some() || force || t.version_probe().is_none() || entry.help_due())
         {
             progress("Reading help...");
             entry.record(
@@ -424,6 +441,14 @@ impl<'a> Registry<'a> {
             if entry.help_error.is_some() {
                 progress("Help check failed");
             }
+        }
+        if prepared.is_some() {
+            entry.prepared = prepared;
+        } else if force
+            && t.command == "npx"
+            && let Ok((cmd, Some(i))) = self.data.run(name, None)
+        {
+            entry.prepared = crate::runtime_cache::prepared(&cmd, i);
         }
         // A live invocation that finished during a probe takes precedence.
         self.store(name, |current| {
@@ -492,6 +517,14 @@ impl<'a> Registry<'a> {
                 writeln!(std::io::stdout(), "{}", text.render(help))?;
                 Ok(0)
             }
+            Some(_) if entry.prepared.is_some() && entry.help.is_some() => {
+                writeln!(
+                    std::io::stdout(),
+                    "{}",
+                    text.render(entry.help.as_deref().unwrap())
+                )?;
+                Ok(0)
+            }
             Some(_) => {
                 let (cmd, args) = t.help_probe().unwrap();
                 let output = probe::run(self.data, name, cmd, args, "help_probe");
@@ -537,6 +570,35 @@ impl<'a> Registry<'a> {
         t: &Tool,
         args: Vec<OsString>,
     ) -> Result<i32> {
+        let mut prepared = None;
+        if let Ok((cmd, Some(index))) = self.data.run(name, None) {
+            let spec = cmd.get_args().nth(index).unwrap().to_owned();
+            let (node, stamp) =
+                crate::npx::prepare(&cmd, index, true, name).inspect_err(|err| {
+                    probe::log_failure(self.data, name, t, &args, err.to_string());
+                })?;
+            if let Some(stamp) = stamp {
+                let mut changed = false;
+                for (other, tool) in &self.data.tools {
+                    if tool.command == "npx"
+                        && crate::npx::matches(&cmd, &tool.args)
+                        && tool
+                            .args
+                            .get(2)
+                            .is_some_and(|s| std::ffi::OsStr::new(s) == spec)
+                        && (tool.version_probe().is_some() || tool.help_probe().is_some())
+                        && cache.tools.get(other).and_then(|e| e.prepared) != Some(stamp)
+                    {
+                        self.refresh_entry(other, false, false, Some(stamp))?;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    cache = self.snapshot()?.0;
+                }
+            }
+            prepared = Some(node);
+        }
         let entry = cache.tools.remove(name).unwrap_or_default();
         if args.len() == 1 && args[0] == "--help" {
             return self.show_help(name, t, &entry);
@@ -565,10 +627,13 @@ impl<'a> Registry<'a> {
             }
             return Ok(output?.code);
         }
-        if (t.version_probe().is_some() || t.help_probe().is_some()) && entry.due(t) {
+        if !(prepared.is_some() && t.command == "npx")
+            && (t.version_probe().is_some() || t.help_probe().is_some())
+            && entry.due(t)
+        {
             self.start(name, false);
         }
-        probe::invoke(self.data, name, t, &args)
+        probe::invoke(self.data, name, t, &args, prepared)
     }
 }
 
