@@ -22,6 +22,7 @@ pub fn spec_index(cmd: &Command, command: &str, args: &[String]) -> Option<usize
         {
             2
         }
+        ("bunx", [flag, ..]) if flag == "--bun" && is_bun(cmd) => 1,
         ("bunx", _) if is_bun(cmd) => 0,
         _ => return None,
     };

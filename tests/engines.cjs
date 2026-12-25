@@ -77,11 +77,14 @@ try{
   assert.equal(grandchild,path.join(uv,'uvx.exe'));
   cfg.tools.example={command:'npx',args,description:'fixture',version:{args:['-v']},help:{command:'npx',args:[...args,'-h']}};
   cfg.tools.alternate={command:'bunx',args:['test-package@latest'],description:'fixture',version:{args:['-v']}};
+  cfg.tools.forced={command:'bunx',args:['--bun','test-package@latest','sub'],description:'fixture'};
   fs.writeFileSync(config,JSON.stringify(cfg));
   assert.match(call('example','--help'),/Version: 1\.2\.3[\s\S]+usage from bun/);
   assert.equal(call('example','--version'),'1.2.3');
   assert.deepEqual(JSON.parse(call('example',...user)),[bunExe,'--silent','test-package@1.2.3',...user]);
   assert.deepEqual(JSON.parse(call('alternate',...user)),[bunExe,'test-package@1.2.3',...user]);
+  assert.deepEqual(JSON.parse(call('forced',...user)),[bunExe,'--bun','test-package@1.2.3','sub',...user]);
+  assert.deepEqual(JSON.parse(call('bunx','--bun','test-package@latest')),[bunExe,'--bun','test-package@latest']);
   assert.equal(fs.readFileSync(path.join(cwd,'view-count'),'utf8'),'1');
   console.log('Private runtime checks passed');
 }finally{
