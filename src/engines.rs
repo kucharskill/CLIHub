@@ -624,7 +624,11 @@ impl Engines {
         }
         cmd.env("TEMP", &temp)
             .env("TMP", &temp)
-            .env("CLI_HUB_TEMP", &temp);
+            .env("CLI_HUB_TEMP", &temp)
+            .env("UV_PYTHON_INSTALL_DIR", dir.join("runtimes").join("python"))
+            .env("UV_PYTHON_PREFERENCE", "only-managed")
+            .env("UV_PYTHON_INSTALL_BIN", "false")
+            .env("UV_PYTHON_NO_REGISTRY", "true");
         if self.0.is_empty() {
             return Ok(());
         }

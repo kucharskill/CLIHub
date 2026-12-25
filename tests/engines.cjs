@@ -69,6 +69,13 @@ try{
   const inherited=JSON.parse(call('external','-p','JSON.stringify(process.env.PATH.split(";"))'));
   assert.deepEqual(inherited,[node,bun,uv,cwd,env.PATH]);
   assert.equal(call('external','-p','process.env.URL_TEST'),'https://example.org/a/b');
+  const pythonEnv="JSON.stringify(['INSTALL_DIR','PREFERENCE','INSTALL_BIN','NO_REGISTRY'].map(k=>process.env['UV_PYTHON_'+k]))";
+  const expectedPython=[path.join(root,'runtimes','python'),'only-managed','false','true'];
+  for(const name of ['uv','external']){
+    assert.deepEqual(JSON.parse(call(name,'-p',pythonEnv)),expectedPython);
+  }
+  const inheritedPython=call('node','-p',`require('node:child_process').execFileSync('uvx.exe',['-p',${JSON.stringify(pythonEnv)}],{encoding:'utf8'})`);
+  assert.deepEqual(JSON.parse(inheritedPython),expectedPython);
   const temp=path.join(root,'temp');
   const checkTemp="JSON.stringify([process.env.TEMP,process.env.TMP,require('node:os').tmpdir()])";
   assert.deepEqual(JSON.parse(call('external','-p',checkTemp)),[temp,temp,temp]);
