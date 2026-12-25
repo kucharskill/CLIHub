@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    env,
     ffi::OsString,
     fs::{self, File},
     io::Write,
@@ -220,7 +219,7 @@ pub struct Registry<'a> {
 
 impl<'a> Registry<'a> {
     pub fn new(data: &'a Catalog, exe: &'a Path, slug: &'a str, date: jiff::Timestamp) -> Self {
-        let dir = env::temp_dir().join(super::exe_name());
+        let dir = crate::engines::root();
         let root = dir.join(hash(
             exe.with_extension("json").as_os_str().as_encoded_bytes(),
         ));

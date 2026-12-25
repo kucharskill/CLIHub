@@ -230,9 +230,11 @@ pub(super) fn directory(name: &str, create: bool) -> Option<std::path::PathBuf> 
     {
         return None;
     }
-    let mut dir = env::temp_dir();
-    for part in [super::exe_name(), "logs", name] {
-        dir.push(part);
+    let mut dir = crate::engines::root();
+    for part in [None, Some("logs"), Some(name)] {
+        if let Some(part) = part {
+            dir.push(part);
+        }
         if create {
             fs::create_dir_all(&dir).ok()?;
         }

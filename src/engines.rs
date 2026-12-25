@@ -19,8 +19,16 @@ const INSTALL_ID_LEN: usize = 6;
 const NODE: &str = "https://nodejs.org/dist";
 const BUN_API: &str = "https://api.github.com/repos/oven-sh/bun/releases/latest";
 
-fn root() -> PathBuf {
-    crate::launcher::native_path(env::temp_dir()).join(crate::exe_name())
+pub(crate) fn root() -> PathBuf {
+    let temp = crate::launcher::native_path(env::temp_dir());
+    // A nested invocation inherits our child temp. Never infer ownership from
+    // the directory name alone or follow a marker pointing elsewhere.
+    if temp.ends_with(Path::new(crate::exe_name()).join("temp"))
+        && env::var_os("CLI_HUB_TEMP").map(PathBuf::from).as_deref() == Some(temp.as_path())
+    {
+        return temp.parent().unwrap().to_owned();
+    }
+    temp.join(crate::exe_name())
 }
 
 struct Release {
@@ -298,31 +306,62 @@ fn private_dir(path: &Path) -> bool {
 }
 
 fn stale(meta: &fs::Metadata) -> bool {
+    older_than(meta, CACHE_DAYS)
+}
+
+fn older_than(meta: &fs::Metadata, days: u64) -> bool {
     meta.modified().is_ok_and(|t| {
         t.elapsed()
-            .is_ok_and(|age| age > Duration::from_secs(CACHE_DAYS * 86400))
+            .is_ok_and(|age| age > Duration::from_secs(days * 86400))
     })
 }
 
-// Only loose, regenerable files. Package trees belong to their native manager.
-fn prune_files(dir: &Path, extension: Option<&str>) {
-    if !private_dir(dir) {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if extension.is_some_and(|ext| path.extension().is_none_or(|s| s != ext))
-            || !entry.file_type().is_ok_and(|t| t.is_file())
-        {
+// Only delete individual files and empty folders. Never follow reparse points.
+fn prune_files(dir: &Path, extension: Option<&str>, days: u64, recursive: bool) {
+    let mut pending = vec![dir.to_owned()];
+    let mut empty = Vec::new();
+    while let Some(folder) = pending.pop() {
+        if !private_dir(&folder) {
             continue;
         }
-        let Ok(file) = idle(&path) else { continue };
-        if file.metadata().is_ok_and(|m| stale(&m)) {
-            drop(file);
-            let _ = fs::remove_file(path);
+        let Ok(entries) = fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = path.symlink_metadata() else {
+                continue;
+            };
+            if !plain(&meta) {
+                continue;
+            }
+            if meta.is_dir() {
+                if recursive {
+                    if older_than(&meta, days) {
+                        empty.push(path.clone());
+                    }
+                    pending.push(path);
+                }
+                continue;
+            }
+            if extension.is_some_and(|ext| path.extension().is_none_or(|s| s != ext))
+                || !older_than(&meta, days)
+            {
+                continue;
+            }
+            let Ok(file) = idle(&path) else { continue };
+            if file
+                .metadata()
+                .is_ok_and(|m| plain(&m) && older_than(&m, days))
+            {
+                drop(file);
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+    for path in empty.into_iter().rev() {
+        if private_dir(&path) {
+            let _ = fs::remove_dir(path);
         }
     }
 }
@@ -421,7 +460,7 @@ fn cleanup_caches(cache: &Path, files: &[Option<PathBuf>]) {
                 "npm"
             }
             Some("bun") => {
-                prune_files(&cache.join("transpiler"), Some("pile"));
+                prune_files(&cache.join("transpiler"), Some("pile"), CACHE_DAYS, false);
                 cmd.args(["pm", "cache", "prune", "--max-age"])
                     .arg(CACHE_DAYS.to_string())
                     .arg("--cache-dir");
@@ -438,7 +477,7 @@ fn cleanup_caches(cache: &Path, files: &[Option<PathBuf>]) {
             continue;
         }
         if name == "bun" {
-            prune_files(&dir.join(".tmp"), None);
+            prune_files(&dir.join(".tmp"), None, CACHE_DAYS, false);
         }
         run_cleanup(cmd, cache, name, name);
         if name == "npm" {
@@ -535,6 +574,7 @@ fn prepare_at(
             .filter(|parent| root.ends_with("runtimes") && private_dir(parent))
         {
             cleanup_caches(&parent.join("cache"), &files);
+            prune_files(&parent.join("temp"), None, 14, true);
         }
         if let Ok(handle) = idle(files[0].as_ref().unwrap()) {
             let _ = handle.set_modified(SystemTime::now());
@@ -576,10 +616,18 @@ impl Engines {
     }
 
     pub fn environment(&self, cmd: &mut Command) -> Result<()> {
+        let dir = root();
+        let temp = dir.join("temp");
+        fs::create_dir_all(&temp)?;
+        if !private_dir(&dir) || !private_dir(&temp) {
+            return Err("Invalid private temporary directory".into());
+        }
+        cmd.env("TEMP", &temp)
+            .env("TMP", &temp)
+            .env("CLI_HUB_TEMP", &temp);
         if self.0.is_empty() {
             return Ok(());
         }
-        let dir = root();
 
         let base = cmd
             .get_envs()
@@ -703,13 +751,33 @@ mod tests {
         fs::create_dir(dir.join("folder.pile"))?;
         #[cfg(windows)]
         let _busy = fs::File::open(dir.join("locked.pile"))?;
-        prune_files(dir, Some("pile"));
+        prune_files(dir, Some("pile"), CACHE_DAYS, false);
         assert!(!dir.join("stale.pile").exists());
         for name in ["fresh.pile", "keep.txt", "folder.pile"] {
             assert!(dir.join(name).exists());
         }
         #[cfg(windows)]
         assert!(dir.join("locked.pile").exists());
+        Ok(())
+    }
+    #[test]
+    fn child_temp_retains_recent_and_busy_files() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("temp");
+        let sub = root.join("tool/results");
+        fs::create_dir_all(&sub)?;
+        for (name, days) in [("old", 15), ("recent", 13), ("busy", 16)] {
+            let file = sub.join(name);
+            fs::write(&file, b"data")?;
+            idle(&file)?.set_modified(SystemTime::now() - Duration::from_secs(days * 86400))?;
+        }
+        #[cfg(windows)]
+        let _busy = fs::File::open(sub.join("busy"))?;
+        prune_files(&root, None, 14, true);
+        assert!(!sub.join("old").exists());
+        assert!(sub.join("recent").exists());
+        #[cfg(windows)]
+        assert!(sub.join("busy").exists());
         Ok(())
     }
     #[test]

@@ -69,6 +69,13 @@ try{
   const inherited=JSON.parse(call('external','-p','JSON.stringify(process.env.PATH.split(";"))'));
   assert.deepEqual(inherited,[node,bun,uv,cwd,env.PATH]);
   assert.equal(call('external','-p','process.env.URL_TEST'),'https://example.org/a/b');
+  const temp=path.join(root,'temp');
+  const checkTemp="JSON.stringify([process.env.TEMP,process.env.TMP,require('node:os').tmpdir()])";
+  assert.deepEqual(JSON.parse(call('external','-p',checkTemp)),[temp,temp,temp]);
+  assert.ok(fs.statSync(temp).isDirectory());
+  const nested=call('node','-p',`require('node:child_process').execFileSync(process.env.CHUB_TEST_EXE,['node','-p',${JSON.stringify(checkTemp)}],{encoding:'utf8'}).trim()`);
+  assert.deepEqual(JSON.parse(nested),[temp,temp,temp]);
+  assert.ok(!fs.existsSync(path.join(temp,'chub')));
   const mixed={...env,TEMP:process.env.TEMP.replaceAll('\\','/'),TMP:process.env.TEMP.replaceAll('\\','/')};
   const paths=spawnSync(exe,['external','-p','JSON.stringify([process.env.PATH,process.env.UV_CACHE_DIR,process.env.NPM_CONFIG_CACHE,process.env.BUN_INSTALL_CACHE_DIR,process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH])'],{cwd,env:mixed,encoding:'utf8'});
   assert.equal(paths.status,0,paths.stderr);

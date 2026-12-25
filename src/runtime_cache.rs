@@ -1,5 +1,5 @@
 use crate::{
-    Result, exe_name,
+    Result,
     metadata::{hash, lock},
     save_atomic,
 };
@@ -30,8 +30,7 @@ pub fn key(cmd: &Command, index: usize) -> Result<String> {
     Ok(hash(package(cmd, index)?))
 }
 fn location(key: &str) -> PathBuf {
-    env::temp_dir()
-        .join(exe_name())
+    crate::engines::root()
         .join("runtime")
         .join(format!("{key}.json"))
 }
