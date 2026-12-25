@@ -284,15 +284,24 @@ fn refresh(dir: &Path, name: &str, current: Option<&Path>, clock: bool) -> Resul
     install(dir, name, current, release, &archive, clock)
 }
 
-fn private_dir(path: &Path) -> bool {
-    let Ok(meta) = path.symlink_metadata() else {
-        return false;
-    };
+fn plain(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
-    if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+    if std::os::windows::fs::MetadataExt::file_attributes(meta) & 0x400 != 0 {
         return false;
     }
-    meta.is_dir()
+    meta.is_dir() || meta.is_file()
+}
+
+fn private_dir(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|m| plain(&m) && m.is_dir())
+}
+
+fn stale(meta: &fs::Metadata) -> bool {
+    meta.modified().is_ok_and(|t| {
+        t.elapsed()
+            .is_ok_and(|age| age > Duration::from_secs(CACHE_DAYS * 86400))
+    })
 }
 
 // Only loose, regenerable files. Package trees belong to their native manager.
@@ -311,13 +320,75 @@ fn prune_files(dir: &Path, extension: Option<&str>) {
             continue;
         }
         let Ok(file) = idle(&path) else { continue };
-        if file.metadata().and_then(|m| m.modified()).is_ok_and(|t| {
-            t.elapsed()
-                .is_ok_and(|age| age > Duration::from_secs(CACHE_DAYS * 86400))
-        }) {
+        if file.metadata().is_ok_and(|m| stale(&m)) {
             drop(file);
             let _ = fs::remove_file(path);
         }
+    }
+}
+
+// npm removes the entire environment. Skip it on any uncertainty about a descendant.
+fn removable_npx(dir: &Path) -> std::io::Result<bool> {
+    let mut pending = vec![dir.to_owned()];
+    while let Some(path) = pending.pop() {
+        let meta = path.symlink_metadata()?;
+        if !plain(&meta) || !stale(&meta) {
+            return Ok(false);
+        }
+        if meta.is_dir() {
+            for entry in fs::read_dir(path)? {
+                pending.push(entry?.path());
+            }
+        } else {
+            let mut options = fs::File::options();
+            #[cfg(windows)]
+            std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+            options.read(true).open(path)?;
+        }
+    }
+    if !dir.join("node_modules").is_dir() {
+        return Ok(false);
+    }
+    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("package.json"))?)?;
+    Ok(manifest["_npx"]["packages"]
+        .as_array()
+        .is_some_and(|p| !p.is_empty()))
+}
+
+fn prune_npx(cache: &Path, node: &Path) {
+    let root = cache.join("npm").join("_npx");
+    if !private_dir(&root) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let key = entry.file_name();
+        let Some(key) = key.to_str() else { continue };
+        if key.len() != 16
+            || !key.bytes().all(|b| b.is_ascii_hexdigit())
+            || !private_dir(&entry.path())
+            || !removable_npx(&entry.path()).unwrap_or(false)
+        {
+            continue;
+        }
+        // A running Node process can have closed the script it loaded.
+        if idle(node).is_err() {
+            break;
+        }
+        let mut cmd = Command::new(node);
+        cmd.arg(node.with_file_name("node_modules/npm/bin/npm-cli.js"))
+            .args([
+                "cache",
+                "npx",
+                "rm",
+                key,
+                "--offline",
+                "--no-update-notifier",
+                "--cache",
+            ]);
+        run_cleanup(cmd, cache, "npm", "npx");
     }
 }
 
@@ -369,23 +440,30 @@ fn cleanup_caches(cache: &Path, files: &[Option<PathBuf>]) {
         if name == "bun" {
             prune_files(&dir.join(".tmp"), None);
         }
-        cache_environment(&mut cmd, cache);
-        cmd.arg(&dir)
-            .current_dir(cache)
-            .env_remove("NODE_OPTIONS")
-            .env_remove("BUN_OPTIONS");
+        run_cleanup(cmd, cache, name, name);
+        if name == "npm" {
+            prune_npx(cache, exe);
+        }
+    }
+}
+
+fn run_cleanup(mut cmd: Command, cache: &Path, directory: &str, name: &str) {
+    cache_environment(&mut cmd, cache);
+    cmd.arg(cache.join(directory))
+        .current_dir(cache)
+        .env_remove("NODE_OPTIONS")
+        .env_remove("BUN_OPTIONS");
+    let _ = writeln!(
+        std::io::stderr(),
+        "[{}] Cleaning {name} cache...",
+        crate::exe_name()
+    );
+    if !crate::probe::execute(cmd, false, false, None).is_ok_and(|out| out.code == 0) {
         let _ = writeln!(
             std::io::stderr(),
-            "[{}] Cleaning {name} cache...",
+            "[{}] Could not finish {name} cache cleanup.",
             crate::exe_name()
         );
-        if !crate::probe::execute(cmd, false, false, None).is_ok_and(|out| out.code == 0) {
-            let _ = writeln!(
-                std::io::stderr(),
-                "[{}] Could not finish {name} cache cleanup.",
-                crate::exe_name()
-            );
-        }
     }
 }
 
@@ -663,6 +741,39 @@ mod tests {
             ))?,
             [uv]
         );
+        Ok(())
+    }
+    #[test]
+    fn npx_requires_an_old_idle_package_tree() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let modules = root.join("node_modules");
+        let script = modules.join("cli.js");
+        let manifest = root.join("package.json");
+        fs::create_dir(&modules)?;
+        fs::write(&manifest, br#"{"_npx":{"packages":["example"]}}"#)?;
+        fs::write(&script, b"example")?;
+        let old = SystemTime::now() - WEEK;
+        for path in [root, &modules, &manifest] {
+            let mut opts = fs::File::options();
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                opts.custom_flags(0x02000000).access_mode(0x100);
+            }
+            opts.read(true).open(path)?.set_modified(old)?;
+        }
+        assert!(!removable_npx(root)?);
+        idle(&script)?.set_modified(old)?;
+        assert!(removable_npx(root)?);
+        #[cfg(windows)]
+        {
+            let _busy = fs::File::open(&script)?;
+            assert!(!removable_npx(root).unwrap_or(false));
+        }
+        fs::write(&manifest, b"{}")?;
+        idle(&manifest)?.set_modified(old)?;
+        assert!(!removable_npx(root)?);
         Ok(())
     }
     #[test]
