@@ -563,6 +563,20 @@ impl<'a> Registry<'a> {
         result
     }
 
+    fn finish_probe(
+        &self,
+        name: &str,
+        t: &Tool,
+        version: bool,
+        output: Result<probe::Output>,
+    ) -> Result<i32> {
+        let pending = self.store(name, |e| e.record(t, version, &output));
+        if version && matches!(pending, Ok(true)) {
+            self.start(name, true);
+        }
+        Ok(output?.code)
+    }
+
     pub fn invoke(
         &self,
         mut cache: Cache,
@@ -570,6 +584,26 @@ impl<'a> Registry<'a> {
         t: &Tool,
         args: Vec<OsString>,
     ) -> Result<i32> {
+        let version_request = args.len() == 1 && args[0] == "--version";
+        if version_request {
+            match &t.version {
+                Some(Version::Fixed(value)) => {
+                    writeln!(std::io::stdout(), "{value}")?;
+                    return Ok(0);
+                }
+                Some(Version::Dynamic(v)) if v.probe.command.is_some() => {
+                    let output = probe::run(
+                        self.data,
+                        name,
+                        v.probe.command.as_deref(),
+                        &v.probe.args,
+                        "version",
+                    );
+                    return self.finish_probe(name, t, true, output);
+                }
+                _ => {}
+            }
+        }
         let plan = probe::Plan::new(self.data, name, None, true).inspect_err(|err| {
             probe::log_failure(self.data, name, t, &args, err.to_string());
         })?;
@@ -595,13 +629,13 @@ impl<'a> Registry<'a> {
         if args.len() == 1 && args[0] == "--help" {
             return self.show_help(name, t, &entry, plan);
         }
-        // A separate diagnostic executable never owns the tool's arguments.
+        // Only same-program probes also match their native spelling.
         let matches = |a: &&[String]| args.iter().eq(a.iter().map(std::ffi::OsStr::new));
         let v = t
             .version_probe()
             .filter(|v| v.probe.command.is_none())
             .map(|v| v.probe.args.as_slice())
-            .filter(matches);
+            .filter(|a| version_request || matches(a));
         let help = t
             .help_probe()
             .and_then(|(cmd, a)| cmd.is_none().then_some(a));
@@ -612,11 +646,7 @@ impl<'a> Registry<'a> {
                 exact,
                 if v.is_some() { "version" } else { "help" },
             );
-            let pending = self.store(name, |e| e.record(t, v.is_some(), &output));
-            if v.is_some() && matches!(pending, Ok(true)) {
-                self.start(name, true);
-            }
-            return Ok(output?.code);
+            return self.finish_probe(name, t, v.is_some(), output);
         }
         if !(plan.original.is_some() && matches!(t.command.as_str(), "npx" | "bunx"))
             && (t.version_probe().is_some() || t.help_probe().is_some())

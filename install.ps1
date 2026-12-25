@@ -36,7 +36,7 @@ try {
     "bun": { "command": "bun", "description": "Run JavaScript and TypeScript with Bun.", "tags": ["development"], "version": { "args": ["--version"] } },
     "bunx": { "command": "bun", "args": ["x"], "description": "Run npm package executables with Bun x.", "tags": ["development"], "version": { "args": ["--version"] } },
     "uv": { "command": "uv", "aliasArgs": ["--quiet"], "description": "Manage Python projects, environments and dependencies.", "tags": ["development"], "version": { "args": ["--version"], "pattern": "^uv (\\S+)" } },
-    "uvx": { "command": "uvx", "aliasArgs": ["--quiet"], "description": "Run Python command-line tools in isolated environments.", "tags": ["development"], "version": { "args": ["--version"], "pattern": "^uvx (\\S+)" } },
+    "uvx": { "command": "uv", "args": ["tool", "run"], "description": "Run Python command-line tools in isolated environments.", "tags": ["development"], "version": { "command": "uv", "args": ["--version"], "pattern": "^uv (\\S+)" } },
     "node": { "command": "node", "description": "Run JavaScript with Node.js.", "tags": ["development"] },
     "npm": { "command": "node", "args": ["{commandDir}/node_modules/npm/bin/npm-cli.js"], "aliasArgs": ["--loglevel=warn"], "description": "Manage Node.js packages and run project scripts.", "tags": ["development"] },
     "npx": { "command": "node", "args": ["{commandDir}/node_modules/npm/bin/npx-cli.js"], "aliasArgs": ["--loglevel=warn"], "description": "Run commands from npm packages.", "tags": ["development"] },

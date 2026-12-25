@@ -50,12 +50,18 @@ try{
   assert.equal(vars[0],path.join(node,'node.exe'));
   assert.deepEqual(vars[1].split(';').slice(0,2),[node,bun]);
   assert.deepEqual(vars.slice(2),['npm','bun'].map(n=>path.join(root,'cache',n)));
-  for(const name of ['uv','uvx']){
+  for(const name of ['uv']){
     const actual=JSON.parse(call(name,'-p','JSON.stringify([process.execPath,process.env.PATH,process.env.UV_CACHE_DIR])'));
     assert.equal(actual[0],path.join(uv,name+'.exe'));
     assert.deepEqual(actual[1].split(';').slice(0,3),[node,bun,uv]);
     assert.equal(actual[2],path.join(root,'cache','uv'));
   }
+  // The renamed Node fixture cannot parse uv's global --quiet option.
+  delete cfg.tools.uv.aliasArgs;
+  fs.writeFileSync(config,JSON.stringify(cfg));
+  fs.writeFileSync(path.join(cwd,'tool'),'console.log(JSON.stringify([process.execPath,...process.argv.slice(2)]))');
+  assert.deepEqual(JSON.parse(call('uvx','example','--version')),[path.join(uv,'uv.exe'),'run','example','--version']);
+  assert.equal(call('uvx','--version'),call('uv','--version'));
   assert.equal(call('node','-p',"process.env.PATH.split(';')[2]"),uv);
   // An unrelated executable and its child must see the same private tools.
   cfg.tools.external={command:process.execPath,description:'native fixture',env:{Path:cwd.replaceAll('\\','/')+';'+env.PATH,URL_TEST:'https://example.org/a/b'}};
@@ -73,6 +79,7 @@ try{
   cfg.tools.alternate={command:'bunx',args:['test-package@latest'],description:'fixture',version:{args:['-v']}};
   fs.writeFileSync(config,JSON.stringify(cfg));
   assert.match(call('example','--help'),/Version: 1\.2\.3[\s\S]+usage from bun/);
+  assert.equal(call('example','--version'),'1.2.3');
   assert.deepEqual(JSON.parse(call('example',...user)),[bunExe,'--silent','test-package@1.2.3',...user]);
   assert.deepEqual(JSON.parse(call('alternate',...user)),[bunExe,'test-package@1.2.3',...user]);
   assert.equal(fs.readFileSync(path.join(cwd,'view-count'),'utf8'),'1');
