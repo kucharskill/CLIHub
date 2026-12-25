@@ -23,7 +23,7 @@ pub(crate) struct Chain<'a> {
 impl Catalog {
     pub fn private_engine(&self, program: &str, extra: &[String]) -> bool {
         cfg!(windows)
-            && matches!(program, "node" | "bun")
+            && matches!(program, "node" | "bun" | "uv" | "uvx")
             && extra.is_empty()
             && self
                 .tools
@@ -101,7 +101,9 @@ impl Catalog {
             cmd.args(args);
         }
         if managed {
-            if chain.program == "bun" {
+            if matches!(chain.program, "uv" | "uvx") {
+                crate::engines::environment(&mut cmd, &file, None)?;
+            } else if chain.program == "bun" {
                 crate::engines::environment(
                     &mut cmd,
                     &crate::engines::ensure("node")?,

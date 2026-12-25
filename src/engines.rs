@@ -15,7 +15,6 @@ use std::{
 const WEEK: Duration = Duration::from_secs(7 * 86400);
 const INSTALL_ID_LEN: usize = 6;
 const NODE: &str = "https://nodejs.org/dist";
-const BUN: &str = "https://github.com/oven-sh/bun/releases/download";
 const BUN_API: &str = "https://api.github.com/repos/oven-sh/bun/releases/latest";
 
 fn root() -> PathBuf {
@@ -32,10 +31,10 @@ struct Release {
 fn latest(name: &str, work: &Path) -> Result<Release> {
     let file = work.join("release.json");
     fetch(
-        if name == "node" {
-            "https://nodejs.org/dist/index.json"
-        } else {
-            BUN_API
+        match name {
+            "node" => "https://nodejs.org/dist/index.json",
+            "uv" => "https://api.github.com/repos/astral-sh/uv/releases/latest",
+            _ => BUN_API,
         },
         &file,
         "4194304",
@@ -46,6 +45,8 @@ fn latest(name: &str, work: &Path) -> Result<Release> {
             .and_then(|a| a.iter().find(|r| r["lts"].is_string()))
             .and_then(|r| r["version"].as_str())
             .and_then(|s| s.strip_prefix('v'))
+    } else if name == "uv" {
+        json["tag_name"].as_str()
     } else {
         json["tag_name"]
             .as_str()
@@ -70,15 +71,29 @@ fn latest(name: &str, work: &Path) -> Result<Release> {
             .ok_or("Missing Node.js checksum")?;
         (folder, format!("{url}/{archive}"), format!("sha256:{sum}"))
     } else {
-        let folder = "bun-windows-x64";
+        let (repo, tag, folder, archive) = if name == "uv" {
+            (
+                "astral-sh/uv",
+                version.clone(),
+                "",
+                "uv-x86_64-pc-windows-msvc.zip",
+            )
+        } else {
+            (
+                "oven-sh/bun",
+                format!("bun-v{version}"),
+                "bun-windows-x64",
+                "bun-windows-x64.zip",
+            )
+        };
         let sha = json["assets"]
             .as_array()
-            .and_then(|assets| assets.iter().find(|a| a["name"] == "bun-windows-x64.zip"))
+            .and_then(|assets| assets.iter().find(|a| a["name"] == archive))
             .and_then(|a| a["digest"].as_str())
-            .ok_or("Missing Bun checksum")?;
+            .ok_or("Missing runtime checksum")?;
         (
             folder.to_owned(),
-            format!("{BUN}/bun-v{version}/{folder}.zip"),
+            format!("https://github.com/{repo}/releases/download/{tag}/{archive}"),
             sha.to_owned(),
         )
     };
@@ -92,6 +107,7 @@ fn latest(name: &str, work: &Path) -> Result<Release> {
 
 fn complete(exe: &Path, name: &str) -> bool {
     exe.is_file()
+        && (name != "uv" || exe.with_file_name("uvx.exe").is_file())
         && (name != "node"
             || ["npm-cli.js", "npx-cli.js"]
                 .iter()
@@ -120,6 +136,35 @@ fn idle(exe: &Path) -> std::io::Result<fs::File> {
     options.write(true).open(exe)
 }
 
+fn runtime_files(exe: &Path) -> impl Iterator<Item = PathBuf> {
+    std::iter::once(exe.to_owned())
+        .chain((exe.file_name() == Some("uv.exe".as_ref())).then(|| exe.with_file_name("uvx.exe")))
+}
+
+fn idle_runtime(exe: &Path) -> std::io::Result<Vec<fs::File>> {
+    runtime_files(exe).map(|p| idle(&p)).collect()
+}
+
+fn matches_version(exe: &Path, version: &str, cwd: &Path) -> Result<bool> {
+    for path in runtime_files(exe) {
+        let out = Command::new(&path)
+            .arg("--version")
+            .current_dir(cwd)
+            .env_remove("NODE_OPTIONS")
+            .env_remove("BUN_OPTIONS")
+            .output()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let matches = match path.file_stem().and_then(|s| s.to_str()) {
+            Some(tool @ ("uv" | "uvx")) => text.split_whitespace().take(2).eq([tool, version]),
+            _ => text.trim().trim_start_matches('v') == version,
+        };
+        if !out.status.success() || !matches {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn install(
     dir: &Path,
     name: &str,
@@ -136,37 +181,24 @@ fn install(
         .tempdir_in(dir)?;
     let tar = PathBuf::from(env::var_os("SystemRoot").ok_or("Missing SystemRoot")?)
         .join("System32/tar.exe");
-    let status = Command::new(tar)
-        .args(["-xf"])
-        .arg(archive)
-        .arg("-C")
-        .arg(stage.path())
-        .arg("--strip-components=1")
-        .arg(&release.folder)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .status()?;
+    let mut unpack = Command::new(tar);
+    unpack.arg("-xf").arg(archive).arg("-C").arg(stage.path());
+    if release.folder.is_empty() {
+        unpack.args(["uv.exe", "uvx.exe"]);
+    } else {
+        unpack.arg("--strip-components=1").arg(&release.folder);
+    }
+    let status = unpack.stdin(Stdio::null()).stdout(Stdio::null()).status()?;
     let exe = stage.path().join(format!("{name}.exe"));
     if !status.success() || !complete(&exe, name) {
         return Err(format!("Incomplete {name} archive").into());
     }
-    let result = Command::new(&exe)
-        .arg("--version")
-        .current_dir(stage.path())
-        .env_remove("NODE_OPTIONS")
-        .env_remove("BUN_OPTIONS")
-        .output()?;
-    if !result.status.success()
-        || String::from_utf8_lossy(&result.stdout)
-            .trim()
-            .trim_start_matches('v')
-            != release.version
-    {
+    if !matches_version(&exe, &release.version, stage.path())? {
         return Err(format!("Unexpected {name} version").into());
     }
     idle(&exe)?.set_modified(SystemTime::now())?;
     // Check again after downloading. A busy installation stays selected.
-    let _idle = previous.map(idle).transpose()?;
+    let _idle = previous.map(idle_runtime).transpose()?;
     save_atomic(
         &dir.join("current"),
         stage.path().file_name().unwrap().to_str().unwrap(),
@@ -213,7 +245,7 @@ fn cleanup_versions(dir: &Path, name: &str, selected: &Path) {
         let retired = dir.join(format!("retired-{suffix}"));
         if id.starts_with("v-") {
             let exe = path.join(format!("{name}.exe"));
-            if idle(&exe).is_err() || fs::rename(&path, &retired).is_err() {
+            if idle_runtime(&exe).is_err() || fs::rename(&path, &retired).is_err() {
                 continue;
             }
         }
@@ -228,7 +260,7 @@ fn ensure_at(
 ) -> Result<PathBuf> {
     let current = active(dir, name);
     if let Some(exe) = &current
-        && (!due(exe) || idle(exe).is_err())
+        && (!due(exe) || idle_runtime(exe).is_err())
     {
         return Ok(exe.clone());
     }
@@ -243,29 +275,18 @@ fn ensure_at(
     }
     let current = active(dir, name);
     if let Some(exe) = &current
-        && (!due(exe) || idle(exe).is_err())
+        && (!due(exe) || idle_runtime(exe).is_err())
     {
         return Ok(exe.clone());
     }
     let attempt = (|| -> Result<PathBuf> {
         let work = tempfile::tempdir_in(dir)?;
         let release = lookup(name, work.path())?;
-        if let Some(exe) = &current {
-            let out = Command::new(exe)
-                .arg("--version")
-                .current_dir(work.path())
-                .env_remove("NODE_OPTIONS")
-                .env_remove("BUN_OPTIONS")
-                .output()?;
-            if out.status.success()
-                && String::from_utf8_lossy(&out.stdout)
-                    .trim()
-                    .trim_start_matches('v')
-                    == release.version
-            {
-                idle(exe)?.set_modified(SystemTime::now())?;
-                return Ok(exe.clone());
-            }
+        if let Some(exe) = &current
+            && matches_version(exe, &release.version, work.path())?
+        {
+            idle(exe)?.set_modified(SystemTime::now())?;
+            return Ok(exe.clone());
         }
         let archive = work.path().join("download.zip");
         fetch(&release.url, &archive, "268435456")?;
@@ -278,10 +299,12 @@ fn ensure_at(
 }
 
 pub fn ensure(name: &str) -> Result<PathBuf> {
-    ensure_at(&root().join("runtimes").join(name), name, latest)
+    let engine = if name == "uvx" { "uv" } else { name };
+    let exe = ensure_at(&root().join("runtimes").join(engine), engine, latest)?;
+    Ok(exe.with_file_name(format!("{name}.exe")))
 }
 
-pub fn environment(cmd: &mut Command, node: &Path, bun: Option<&Path>) -> Result<()> {
+pub fn environment(cmd: &mut Command, primary: &Path, companion: Option<&Path>) -> Result<()> {
     let dir = root();
     let base = cmd
         .get_envs()
@@ -289,17 +312,19 @@ pub fn environment(cmd: &mut Command, node: &Path, bun: Option<&Path>) -> Result
         .and_then(|(_, v)| v.map(|v| v.to_owned()))
         .or_else(|| env::var_os("PATH"))
         .unwrap_or_default();
-    let mut paths = vec![node.parent().unwrap().to_owned()];
-    let existing = if bun.is_none() {
-        active(&dir.join("runtimes").join("bun"), "bun")
-    } else {
-        None
-    };
-    if let Some(b) = bun.or(existing.as_deref()) {
-        paths.push(b.parent().unwrap().to_owned())
+    let mut paths = Vec::new();
+    for name in ["node", "bun", "uv"] {
+        let base = dir.join("runtimes").join(name);
+        let known = std::iter::once(primary)
+            .chain(companion)
+            .find(|p| p.starts_with(&base));
+        if let Some(exe) = known.map(Path::to_owned).or_else(|| active(&base, name)) {
+            paths.push(exe.parent().unwrap().to_owned());
+        }
     }
     paths.extend(env::split_paths(&base));
     cmd.env("PATH", env::join_paths(paths)?)
+        .env("UV_CACHE_DIR", dir.join("cache").join("uv"))
         .env("NPM_CONFIG_CACHE", dir.join("cache").join("npm"))
         .env("BUN_INSTALL_CACHE_DIR", dir.join("cache").join("bun"))
         .env(
@@ -312,6 +337,29 @@ pub fn environment(cmd: &mut Command, node: &Path, bun: Option<&Path>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn uv_requires_both_files_and_defers_when_uvx_is_busy() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let base = dir.path().join("v-uv1234");
+        fs::create_dir(&base)?;
+        fs::write(dir.path().join("current"), "v-uv1234")?;
+        let uv = base.join("uv.exe");
+        fs::write(&uv, b"fixture")?;
+        assert!(active(dir.path(), "uv").is_none());
+        fs::write(base.join("uvx.exe"), b"fixture")?;
+        assert_eq!(active(dir.path(), "uv").as_ref(), Some(&uv));
+        idle(&uv)?.set_modified(SystemTime::now() - WEEK)?;
+        #[cfg(windows)]
+        {
+            let _busy = fs::File::open(base.join("uvx.exe"))?;
+            assert_eq!(ensure_at(dir.path(), "uv", |_, _| panic!("busy pair"))?, uv);
+        }
+        assert_eq!(
+            ensure_at(dir.path(), "uv", |_, _| Err("offline".into()))?,
+            uv
+        );
+        Ok(())
+    }
     #[test]
     fn cleanup_preserves_selected_busy_and_unrelated_files() -> Result<()> {
         let dir = tempfile::tempdir()?;

@@ -48,6 +48,15 @@ try{
   assert.equal(vars[0],path.join(node,'node.exe'));
   assert.deepEqual(vars[1].split(';').slice(0,2),[node,bun]);
   assert.deepEqual(vars.slice(2),['npm','bun'].map(n=>path.join(root,'cache',n)));
+  const uv=runtime('uv');
+  fs.copyFileSync(process.execPath,path.join(uv,'uvx.exe'));
+  for(const name of ['uv','uvx']){
+    const actual=JSON.parse(call(name,'-p','JSON.stringify([process.execPath,process.env.PATH,process.env.UV_CACHE_DIR])'));
+    assert.equal(actual[0],path.join(uv,name+'.exe'));
+    assert.deepEqual(actual[1].split(';').slice(0,3),[node,bun,uv]);
+    assert.equal(actual[2],path.join(root,'cache','uv'));
+  }
+  assert.equal(call('node','-p',"process.env.PATH.split(';')[2]"),uv);
   cfg.tools.example={command:'npx',args,description:'fixture',version:{args:['-v']},help:{command:'npx',args:[...args,'-h']}};
   cfg.tools.alternate={command:'bunx',args:['test-package@latest'],description:'fixture',version:{args:['-v']}};
   fs.writeFileSync(config,JSON.stringify(cfg));

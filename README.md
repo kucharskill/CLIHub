@@ -7,15 +7,15 @@ irm https://raw.githubusercontent.com/kucharskill/CLIHub/main/install.ps1 | iex
 chub
 ```
 
-Run `chub` without arguments to see the launcher version, skill timestamp and available commands. The initial catalog includes `node`, `npm`, `npx`, `bun`, `bunx` and `ffmpeg`. Try `chub node --version` and `chub bun --version`. The first run needs internet access.
+Run `chub` without arguments to see the launcher version, skill timestamp and available commands. The initial catalog includes `node`, `npm`, `npx`, `bun`, `bunx`, `uv`, `uvx` and `ffmpeg`. Try `chub node --version`, `chub bun --version` and `chub uvx --version`. The first run needs internet access.
 
 ## Private runtimes
 
-CLI Hub downloads Windows x64 archives from [Node.js LTS](https://nodejs.org/dist/) and [Bun releases](https://github.com/oven-sh/bun/releases/latest) on demand. It uses Windows curl and tar, checks each archive against the published SHA-256 digest and verifies the executable version before switching. Managed runtimes live under `%TEMP%\chub\runtimes`. Deleting that folder triggers a fresh download on the next use.
+CLI Hub downloads Windows x64 archives from [Node.js LTS](https://nodejs.org/dist/), [Bun releases](https://github.com/oven-sh/bun/releases/latest) and [Astral uv releases](https://github.com/astral-sh/uv/releases/latest) on demand. `uv` and `uvx` share one installation and update together. It uses Windows curl and tar, checks each archive against the published SHA-256 digest and verifies the executable version before switching. Managed runtimes live under `%TEMP%\chub\runtimes`. Deleting that folder triggers a fresh download on the next use.
 
 After seven days, the next use checks the runtime for updates if its executable is idle. A successful check resets the clock using the executable modification time. If an update fails, CLI Hub keeps using the previous installation. Running processes can finish using their original files.
 
-CLI Hub sets PATH and the npm and Bun caches only for child processes. Package caches live under `%TEMP%\chub\cache`. On Windows Bun also uses `%LOCALAPPDATA%\bun-temp` for executable packages.
+CLI Hub sets PATH and the npm, Bun and uv caches only for child processes. Package caches live under `%TEMP%\chub\cache`. On Windows Bun also uses `%LOCALAPPDATA%\bun-temp` for executable packages.
 
 ## Register a command
 
@@ -36,7 +36,7 @@ Edit `%LOCALAPPDATA%\Programs\CLIHub\chub.json`. This example registers one tool
 }
 ```
 
-A self-reference for `node` or `bun` without fixed arguments or extra search paths selects the private runtime. Use an absolute executable path to choose your own installation. CLI Hub checks absolute directories on `PATH` first, then the optional `searchPath` directories in order. A directory can start with an environment variable such as `%ProgramFiles%`. Missing directories are skipped. Absolute program paths bypass the directory search. These settings leave your system `PATH` unchanged.
+A self-reference for `node`, `bun`, `uv` or `uvx` without fixed arguments or extra search paths selects the private runtime. Use an absolute executable path to choose your own installation. CLI Hub checks absolute directories on `PATH` first, then the optional `searchPath` directories in order. A directory can start with an environment variable such as `%ProgramFiles%`. Missing directories are skipped. Absolute program paths bypass the directory search. These settings leave your system `PATH` unchanged.
 
 On Windows, an extension listed in `PATHEXT` selects the exact filename regardless of case. If `PATHEXT` is missing or empty, CLI Hub uses `.COM;.EXE;.BAT;.CMD`. For names without a recognized extension, it tries `.exe`, `.cmd`, `.bat`, then the supplied name in each directory. For example, `tool.v2` can resolve to `tool.v2.cmd`. Script files that need an interpreter still require an explicit command such as `node`.
 
@@ -53,7 +53,7 @@ Direct calls to `chub npm`, `chub npx` and `chub bunx` use the configured comman
 
 References match exact catalog keys. A self-reference or an unregistered name selects a native command. Cycles between entries disable the affected commands. The requested tool takes precedence for environment overrides and extra search directories. Only register trusted programs and directories.
 
-Existing installations using the former built-in npm and npx aliases should add the entry above for `npx` and use the same pattern with `npm-cli.js` for `npm`. The installer preserves existing catalogs. To add Bun to an existing catalog, register `"bun": {"command":"bun","description":"Run Bun."}` and `"bunx": {"command":"bun","args":["x"],"description":"Run packages."}` under `tools`.
+Existing installations using the former built-in npm and npx aliases should add the entry above for `npx` and use the same pattern with `npm-cli.js` for `npm`. The installer preserves existing catalogs. For managed uv and uvx, register `"uv": {"command":"uv","description":"Manage Python projects."}` and `"uvx": {"command":"uvx","description":"Run Python tools."}`. To add Bun to an existing catalog, register `"bun": {"command":"bun","description":"Run Bun."}` and `"bunx": {"command":"bun","args":["x"],"description":"Run packages."}` under `tools`.
 
 Optional `args` are fixed arguments placed before yours. Optional `env` sets environment variables for the child process.
 

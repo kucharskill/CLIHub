@@ -18,7 +18,7 @@ try {
     Assert-Check ((Get-FileHash $config).Hash -eq $before) 'Registry overwritten'
     $lines = & $exe
     $list = $lines -join "`n"
-    Assert-Check ($list.Contains('[7] chub bun ') -and $list.Contains('[1] chub probe')) 'Inventory'
+    Assert-Check ($list.Contains('[9] chub bun ') -and $list.Contains('[1] chub uvx')) 'Inventory'
     Assert-Check ($list.Contains('chub NAME --help') -and $list.Contains('successful and failed calls')) 'Command help guidance'
     $path = & $exe --skill-path
     $t = (Get-Item $path).LastWriteTimeUtc
@@ -39,7 +39,7 @@ try {
     Assert-Check ($stamp -and $list.Contains($stamp) -and $list.IndexOf('AI agents') -gt 0 -and $list.IndexOf('AI agents') -lt $list.IndexOf('Available commands')) 'Agent catalog heading'
     Assert-Check ($md.Contains('AI agents') -and $md.Contains('AGENTS.md') -and $md.Contains('without arguments') -and !$md.Contains('CLI-HUB maintainer')) 'Standard skill'
     Assert-Check ($md.Contains('## video') -and !$md.Contains('private-value')) 'Skill'
-    Assert-Check ($list.Contains('[6] chub bunx ') -and $list.Contains('[5] chub ffmpeg ')) 'Bundled aliases'
+    Assert-Check ($list.Contains('[8] chub bunx ') -and $list.Contains('[7] chub ffmpeg ')) 'Bundled aliases'
     $env:CHUB_TEST_EXE = $exe
     node "$PSScriptRoot/engines.cjs"
     Assert-Check ($LASTEXITCODE -eq 0) 'Private runtime checks'
