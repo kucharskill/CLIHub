@@ -7,12 +7,14 @@ use crate::{
 };
 use std::{
     env, fs,
+    io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, SystemTime},
 };
 
 const WEEK: Duration = Duration::from_secs(7 * 86400);
+const CACHE_DAYS: u64 = 3;
 const INSTALL_ID_LEN: usize = 6;
 const NODE: &str = "https://nodejs.org/dist";
 const BUN_API: &str = "https://api.github.com/repos/oven-sh/bun/releases/latest";
@@ -282,6 +284,111 @@ fn refresh(dir: &Path, name: &str, current: Option<&Path>, clock: bool) -> Resul
     install(dir, name, current, release, &archive, clock)
 }
 
+fn private_dir(path: &Path) -> bool {
+    let Ok(meta) = path.symlink_metadata() else {
+        return false;
+    };
+    #[cfg(windows)]
+    if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+        return false;
+    }
+    meta.is_dir()
+}
+
+// Only loose, regenerable files. Package trees belong to their native manager.
+fn prune_files(dir: &Path, extension: Option<&str>) {
+    if !private_dir(dir) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if extension.is_some_and(|ext| path.extension().is_none_or(|s| s != ext))
+            || !entry.file_type().is_ok_and(|t| t.is_file())
+        {
+            continue;
+        }
+        let Ok(file) = idle(&path) else { continue };
+        if file.metadata().and_then(|m| m.modified()).is_ok_and(|t| {
+            t.elapsed()
+                .is_ok_and(|age| age > Duration::from_secs(CACHE_DAYS * 86400))
+        }) {
+            drop(file);
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn cache_environment(cmd: &mut Command, cache: &Path) {
+    cmd.env("UV_CACHE_DIR", cache.join("uv"))
+        .env("NPM_CONFIG_CACHE", cache.join("npm"))
+        .env("BUN_INSTALL_CACHE_DIR", cache.join("bun"))
+        .env(
+            "BUN_RUNTIME_TRANSPILER_CACHE_PATH",
+            cache.join("transpiler"),
+        );
+}
+
+fn cleanup_caches(cache: &Path, files: &[Option<PathBuf>]) {
+    if !private_dir(cache) {
+        return;
+    }
+    for exe in files.iter().flatten() {
+        let mut cmd = Command::new(exe);
+        let name = match exe.file_stem().and_then(|s| s.to_str()) {
+            Some("node") => {
+                cmd.arg(exe.with_file_name("node_modules/npm/bin/npm-cli.js"))
+                    .args([
+                        "cache",
+                        "verify",
+                        "--offline",
+                        "--no-update-notifier",
+                        "--cache",
+                    ]);
+                "npm"
+            }
+            Some("bun") => {
+                prune_files(&cache.join("transpiler"), Some("pile"));
+                cmd.args(["pm", "cache", "prune", "--max-age"])
+                    .arg(CACHE_DAYS.to_string())
+                    .arg("--cache-dir");
+                "bun"
+            }
+            Some("uv") => {
+                cmd.args(["cache", "prune", "--no-config", "--cache-dir"]);
+                "uv"
+            }
+            _ => continue,
+        };
+        let dir = cache.join(name);
+        if !private_dir(&dir) {
+            continue;
+        }
+        if name == "bun" {
+            prune_files(&dir.join(".tmp"), None);
+        }
+        cache_environment(&mut cmd, cache);
+        cmd.arg(&dir)
+            .current_dir(cache)
+            .env_remove("NODE_OPTIONS")
+            .env_remove("BUN_OPTIONS");
+        let _ = writeln!(
+            std::io::stderr(),
+            "[{}] Cleaning {name} cache...",
+            crate::exe_name()
+        );
+        if !crate::probe::execute(cmd, false, false, None).is_ok_and(|out| out.code == 0) {
+            let _ = writeln!(
+                std::io::stderr(),
+                "[{}] Could not finish {name} cache cleanup.",
+                crate::exe_name()
+            );
+        }
+    }
+}
+
 fn prepare_at(
     root: &Path,
     names: &[&str],
@@ -305,12 +412,13 @@ fn prepare_at(
     let dir = root.join(clock);
     fs::create_dir_all(&dir)?;
     let guard = lock(&dir.join("install.lock"))?;
-    if complete {
-        if guard.try_lock().is_err() {
-            return Ok(files.into_iter().flatten().collect());
-        }
-    } else {
-        guard.lock()?
+    if complete && guard.try_lock().is_err() {
+        // A concurrent weekly maintenance pass can replace the selected files
+        // and prune their caches. Join readers only after the writer finishes.
+        guard.lock_shared()?;
+        return Ok(read().into_iter().flatten().collect());
+    } else if !complete {
+        guard.lock()?;
     }
     files = read();
     let weekly = files[0].as_deref().is_none_or(due);
@@ -343,11 +451,16 @@ fn prepare_at(
             Err(e) => return Err(e),
         }
     }
-    if weekly
-        && success
-        && let Ok(handle) = idle(files[0].as_ref().unwrap())
-    {
-        let _ = handle.set_modified(SystemTime::now());
+    if weekly && success {
+        if let Some(parent) = root
+            .parent()
+            .filter(|parent| root.ends_with("runtimes") && private_dir(parent))
+        {
+            cleanup_caches(&parent.join("cache"), &files);
+        }
+        if let Ok(handle) = idle(files[0].as_ref().unwrap()) {
+            let _ = handle.set_modified(SystemTime::now());
+        }
     }
     Ok(files.into_iter().flatten().collect())
 }
@@ -402,14 +515,8 @@ impl Engines {
             .map(|p| p.parent().unwrap().to_owned())
             .collect::<Vec<_>>();
         paths.extend(env::split_paths(&base).map(crate::launcher::native_path));
-        cmd.env("PATH", env::join_paths(paths)?)
-            .env("UV_CACHE_DIR", dir.join("cache").join("uv"))
-            .env("NPM_CONFIG_CACHE", dir.join("cache").join("npm"))
-            .env("BUN_INSTALL_CACHE_DIR", dir.join("cache").join("bun"))
-            .env(
-                "BUN_RUNTIME_TRANSPILER_CACHE_PATH",
-                dir.join("cache").join("transpiler"),
-            );
+        cmd.env("PATH", env::join_paths(paths)?);
+        cache_environment(cmd, &dir.join("cache"));
         Ok(())
     }
 }
@@ -425,7 +532,12 @@ mod tests {
     #[test]
     fn one_clock_controls_all_runtimes_and_only_advances_on_success() -> Result<()> {
         let tmp = tempfile::tempdir()?;
-        let root = tmp.path();
+        let root = &tmp.path().join("runtimes");
+        let cache = tmp.path().join("cache/transpiler");
+        fs::create_dir_all(&cache)?;
+        let stale = cache.join("old.pile");
+        fs::write(&stale, b"old")?;
+        idle(&stale)?.set_modified(SystemTime::now() - WEEK)?;
         let names = ["node", "bun", "uv"];
         let old = SystemTime::now() - WEEK - Duration::from_secs(10);
         for name in names {
@@ -458,6 +570,7 @@ mod tests {
             Ok(uvx.with_file_name("uv.exe"))
         })?;
         assert_eq!(calls, ["uv"]);
+        assert!(stale.exists());
         assert!(!broken.exists());
         assert_eq!(fs::metadata(&node)?.modified()?, start);
         prepare_at(root, &names, |_, _, _, _| {
@@ -484,11 +597,41 @@ mod tests {
             calls.sort();
             assert_eq!(calls, ["bun", "node", "uv"]);
             assert_eq!(due(&node), offline);
+            assert_eq!(stale.exists(), offline);
             if offline {
                 assert_eq!(fs::metadata(&node)?.modified()?, before);
             }
         }
+        fs::write(&stale, b"old")?;
+        idle(&stale)?.set_modified(old)?;
         prepare_at(root, &names, |_, _, _, _| panic!("repeat update"))?;
+        assert!(stale.exists());
+        Ok(())
+    }
+    #[test]
+    fn prune_only_old_idle_cache_files() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        for (name, days) in [
+            ("stale.pile", 4),
+            ("fresh.pile", 2),
+            ("keep.txt", 4),
+            ("locked.pile", 4),
+        ] {
+            let file = dir.join(name);
+            fs::write(&file, b"data")?;
+            idle(&file)?.set_modified(SystemTime::now() - Duration::from_secs(days * 86400))?;
+        }
+        fs::create_dir(dir.join("folder.pile"))?;
+        #[cfg(windows)]
+        let _busy = fs::File::open(dir.join("locked.pile"))?;
+        prune_files(dir, Some("pile"));
+        assert!(!dir.join("stale.pile").exists());
+        for name in ["fresh.pile", "keep.txt", "folder.pile"] {
+            assert!(dir.join(name).exists());
+        }
+        #[cfg(windows)]
+        assert!(dir.join("locked.pile").exists());
         Ok(())
     }
     #[test]
