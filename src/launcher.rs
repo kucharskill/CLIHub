@@ -64,8 +64,13 @@ impl Catalog {
             chain.extra.extend_from_slice(&self.tools[name].search_path);
         }
         let managed = self.private_engine(chain.program, &chain.extra);
+        let needs_bun = managed
+            && chain.program == "node"
+            && (diagnostic.is_some() || chain.steps.iter().any(|t| t.command == "npx"));
+        let engines =
+            crate::engines::Engines::prepare(self, managed && chain.program == "bun", needs_bun)?;
         let file = if managed {
-            crate::engines::ensure(chain.program)?
+            engines.file(chain.program)?
         } else {
             search(chain.program, &chain.extra).map_err(|reason| {
                 format!(
@@ -100,22 +105,13 @@ impl Catalog {
             }
             cmd.args(args);
         }
-        let internal = managed
-            && chain.program == "node"
+        engines.environment(&mut cmd)?;
+        if needs_bun
             && cmd.get_args().next().is_some_and(|a| {
                 Path::new(a) == file.with_file_name("node_modules/npm/bin/npx-cli.js")
             })
-            && (diagnostic.is_some() || chain.steps.iter().any(|t| t.command == "npx"));
-        let companion = if internal {
-            Some(crate::engines::ensure("bun")?)
-        } else if managed && chain.program == "bun" {
-            Some(crate::engines::ensure("node")?)
-        } else {
-            None
-        };
-        crate::engines::environment(&mut cmd, self, &file, companion.as_deref())?;
-        if internal && let Some(bun) = companion {
-            let mut x = Command::new(bun);
+        {
+            let mut x = Command::new(engines.file("bun")?);
             for (k, v) in cmd.get_envs() {
                 if let Some(v) = v {
                     x.env(k, v);

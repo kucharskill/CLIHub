@@ -104,7 +104,7 @@ fn child(cmd: &Command, exe: &Path) -> Command {
 fn latest(cmd: &Command, name: &str, live: bool) -> Result<String> {
     let spec = &format!("{name}@latest");
     let (mut view, script) = if is_bun(cmd) {
-        let node = crate::engines::ensure("node")?;
+        let node = crate::engines::active_node()?;
         (
             child(cmd, &node),
             node.with_file_name("node_modules/npm/bin/npm-cli.js"),
