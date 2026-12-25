@@ -304,7 +304,12 @@ pub fn ensure(name: &str) -> Result<PathBuf> {
     Ok(exe.with_file_name(format!("{name}.exe")))
 }
 
-pub fn environment(cmd: &mut Command, primary: &Path, companion: Option<&Path>) -> Result<()> {
+pub fn environment(
+    cmd: &mut Command,
+    catalog: &crate::Catalog,
+    primary: &Path,
+    companion: Option<&Path>,
+) -> Result<()> {
     let dir = root();
     let base = cmd
         .get_envs()
@@ -318,9 +323,20 @@ pub fn environment(cmd: &mut Command, primary: &Path, companion: Option<&Path>) 
         let known = std::iter::once(primary)
             .chain(companion)
             .find(|p| p.starts_with(&base));
-        if let Some(exe) = known.map(Path::to_owned).or_else(|| active(&base, name)) {
+        let registered = |key: &str| {
+            catalog
+                .tools
+                .get(key)
+                .is_some_and(|t| catalog.private_engine(key, &t.search_path))
+        };
+        if let Some(exe) = known {
             paths.push(exe.parent().unwrap().to_owned());
+        } else if registered(name) || (name == "uv" && registered("uvx")) {
+            paths.push(ensure(name)?.parent().unwrap().to_owned());
         }
+    }
+    if paths.is_empty() {
+        return Ok(());
     }
     paths.extend(env::split_paths(&base));
     cmd.env("PATH", env::join_paths(paths)?)

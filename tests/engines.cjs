@@ -40,6 +40,8 @@ console.log(JSON.stringify([process.execPath,...args]));
 try{
   const args=['-y','--prefer-online','test-package@latest'];
   const user=['--','a\nb','', 'a "b"', 'x&y'];
+  const uv=runtime('uv');
+  fs.copyFileSync(process.execPath,path.join(uv,'uvx.exe'));
   const bunExe=path.join(bun,'bun.exe');
   assert.equal(call('npm','--version'),'npm');
   assert.deepEqual(JSON.parse(call('npx',...args,...user)),[...args,...user]);
@@ -48,8 +50,6 @@ try{
   assert.equal(vars[0],path.join(node,'node.exe'));
   assert.deepEqual(vars[1].split(';').slice(0,2),[node,bun]);
   assert.deepEqual(vars.slice(2),['npm','bun'].map(n=>path.join(root,'cache',n)));
-  const uv=runtime('uv');
-  fs.copyFileSync(process.execPath,path.join(uv,'uvx.exe'));
   for(const name of ['uv','uvx']){
     const actual=JSON.parse(call(name,'-p','JSON.stringify([process.execPath,process.env.PATH,process.env.UV_CACHE_DIR])'));
     assert.equal(actual[0],path.join(uv,name+'.exe'));
@@ -57,6 +57,13 @@ try{
     assert.equal(actual[2],path.join(root,'cache','uv'));
   }
   assert.equal(call('node','-p',"process.env.PATH.split(';')[2]"),uv);
+  // An unrelated executable and its child must see the same private tools.
+  cfg.tools.external={command:process.execPath,description:'native fixture',env:{Path:cwd+';'+env.PATH}};
+  fs.writeFileSync(config,JSON.stringify(cfg));
+  const inherited=JSON.parse(call('external','-p','JSON.stringify(process.env.PATH.split(";"))'));
+  assert.deepEqual(inherited,[node,bun,uv,cwd,env.PATH]);
+  const grandchild=call('external','-p',`require('node:child_process').execFileSync('uvx.exe',['-p','process.execPath'],{encoding:'utf8'}).trim()`);
+  assert.equal(grandchild,path.join(uv,'uvx.exe'));
   cfg.tools.example={command:'npx',args,description:'fixture',version:{args:['-v']},help:{command:'npx',args:[...args,'-h']}};
   cfg.tools.alternate={command:'bunx',args:['test-package@latest'],description:'fixture',version:{args:['-v']}};
   fs.writeFileSync(config,JSON.stringify(cfg));

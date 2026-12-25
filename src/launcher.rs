@@ -100,50 +100,42 @@ impl Catalog {
             }
             cmd.args(args);
         }
-        if managed {
-            if matches!(chain.program, "uv" | "uvx") {
-                crate::engines::environment(&mut cmd, &file, None)?;
-            } else if chain.program == "bun" {
-                crate::engines::environment(
-                    &mut cmd,
-                    &crate::engines::ensure("node")?,
-                    Some(&file),
-                )?;
-            } else {
-                let internal = cmd.get_args().next().is_some_and(|a| {
-                    Path::new(a) == file.with_file_name("node_modules/npm/bin/npx-cli.js")
-                }) && (diagnostic.is_some()
-                    || chain.steps.iter().any(|t| t.command == "npx"));
-                let bun = if internal {
-                    Some(crate::engines::ensure("bun")?)
-                } else {
-                    None
-                };
-                crate::engines::environment(&mut cmd, &file, bun.as_deref())?;
-                if let Some(bun) = bun {
-                    let mut x = Command::new(bun);
-                    for (k, v) in cmd.get_envs() {
-                        if let Some(v) = v {
-                            x.env(k, v);
-                        }
-                    }
-                    x.args(["x", "--silent"]);
-                    let skip = cmd
-                        .get_args()
-                        .skip(1)
-                        .take_while(|a| {
-                            matches!(
-                                a.to_str(),
-                                Some("-y" | "--yes" | "--prefer-online" | "--loglevel=warn")
-                            )
-                        })
-                        .count()
-                        + 1;
-                    x.args(cmd.get_args().skip(skip));
-                    package = package.map(|i| i - skip + 2);
-                    cmd = x;
+        let internal = managed
+            && chain.program == "node"
+            && cmd.get_args().next().is_some_and(|a| {
+                Path::new(a) == file.with_file_name("node_modules/npm/bin/npx-cli.js")
+            })
+            && (diagnostic.is_some() || chain.steps.iter().any(|t| t.command == "npx"));
+        let companion = if internal {
+            Some(crate::engines::ensure("bun")?)
+        } else if managed && chain.program == "bun" {
+            Some(crate::engines::ensure("node")?)
+        } else {
+            None
+        };
+        crate::engines::environment(&mut cmd, self, &file, companion.as_deref())?;
+        if internal && let Some(bun) = companion {
+            let mut x = Command::new(bun);
+            for (k, v) in cmd.get_envs() {
+                if let Some(v) = v {
+                    x.env(k, v);
                 }
             }
+            x.args(["x", "--silent"]);
+            let skip = cmd
+                .get_args()
+                .skip(1)
+                .take_while(|a| {
+                    matches!(
+                        a.to_str(),
+                        Some("-y" | "--yes" | "--prefer-online" | "--loglevel=warn")
+                    )
+                })
+                .count()
+                + 1;
+            x.args(cmd.get_args().skip(skip));
+            package = package.map(|i| i - skip + 2);
+            cmd = x;
         }
         Ok((cmd, package))
     }

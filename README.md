@@ -11,11 +11,11 @@ Run `chub` without arguments to see the launcher version, skill timestamp and av
 
 ## Private runtimes
 
-CLI Hub downloads Windows x64 archives from [Node.js LTS](https://nodejs.org/dist/), [Bun releases](https://github.com/oven-sh/bun/releases/latest) and [Astral uv releases](https://github.com/astral-sh/uv/releases/latest) on demand. `uv` and `uvx` share one installation and update together. It uses Windows curl and tar, checks each archive against the published SHA-256 digest and verifies the executable version before switching. Managed runtimes live under `%TEMP%\chub\runtimes`. Deleting that folder triggers a fresh download on the next use.
+Before launching any catalog command, CLI Hub prepares all registered private runtimes. Listing the catalog alone skips this step. If a runtime is missing, the command waits for installation and requires a successful download. CLI Hub gets Windows x64 archives from [Node.js LTS](https://nodejs.org/dist/), [Bun releases](https://github.com/oven-sh/bun/releases/latest) and [Astral uv releases](https://github.com/astral-sh/uv/releases/latest). `uv` and `uvx` share one installation and update together. CLI Hub uses Windows curl and tar, checks each archive against the published SHA-256 digest and verifies the executable version before switching. Managed runtimes live under `%TEMP%\chub\runtimes`. Deleting that folder triggers a fresh download on the next use.
 
-After seven days, the next use checks the runtime for updates if its executable is idle. A successful check resets the clock using the executable modification time. If an update fails, CLI Hub keeps using the previous installation. Running processes can finish using their original files.
+After seven days, the next command checks each due runtime for updates if its executables are idle. CLI Hub removes obsolete installations after a successful switch. A successful check resets the clock using the executable modification time. If an update fails, CLI Hub keeps using the previous installation. Running processes can finish using their original files.
 
-CLI Hub sets PATH and the npm, Bun and uv caches only for child processes. Package caches live under `%TEMP%\chub\cache`. On Windows Bun also uses `%LOCALAPPDATA%\bun-temp` for executable packages.
+Every launched command inherits the private runtime directories at the front of its `PATH` in Node.js, Bun, uv order, followed by its configured or inherited entries. These changes and the npm, Bun and uv cache settings apply only to child processes. Package caches live under `%TEMP%\chub\cache`. On Windows Bun also uses `%LOCALAPPDATA%\bun-temp` for executable packages.
 
 ## Register a command
 
