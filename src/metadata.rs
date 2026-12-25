@@ -445,7 +445,7 @@ impl<'a> Registry<'a> {
         if prepared.is_some() {
             entry.prepared = prepared;
         } else if force
-            && t.command == "npx"
+            && matches!(t.command.as_str(), "npx" | "bunx")
             && let Ok((cmd, Some(i))) = self.data.run(name, None)
         {
             entry.prepared = crate::runtime_cache::prepared(&cmd, i);
@@ -467,7 +467,7 @@ impl<'a> Registry<'a> {
         version: Option<&str>,
     ) -> Result<()> {
         let checked = match t.command.as_str() {
-            "npx" => {
+            "npx" | "bunx" => {
                 let Ok((cmd, Some(index))) = self.data.run(name, None) else {
                     return Ok(());
                 };
@@ -509,7 +509,7 @@ impl<'a> Registry<'a> {
         out.flush()?;
         Ok(())
     }
-    fn show_help(&self, name: &str, t: &Tool, entry: &Entry) -> Result<i32> {
+    fn show_help(&self, name: &str, t: &Tool, entry: &Entry, plan: probe::Plan) -> Result<i32> {
         let text = super::ToolText::new(t, name, self.slug, Some(entry));
         self.update_header(name, t, entry, text.version)?;
         let result = match &t.help {
@@ -543,9 +543,9 @@ impl<'a> Registry<'a> {
                     Ok(out.code)
                 })
             }
-            None => {
-                probe::run(self.data, name, None, &["--help".into()], "help").map(|out| out.code)
-            }
+            None => plan
+                .run(self.data, name, &["--help"], "help")
+                .map(|out| out.code),
         };
         let mut out = std::io::stdout().lock();
         writeln!(
@@ -570,38 +570,30 @@ impl<'a> Registry<'a> {
         t: &Tool,
         args: Vec<OsString>,
     ) -> Result<i32> {
-        let mut prepared = None;
-        if let Ok((cmd, Some(index))) = self.data.run(name, None) {
-            let spec = cmd.get_args().nth(index).unwrap().to_owned();
-            let (node, stamp) =
-                crate::npx::prepare(&cmd, index, true, name).inspect_err(|err| {
-                    probe::log_failure(self.data, name, t, &args, err.to_string());
-                })?;
-            if let Some(stamp) = stamp {
-                let mut changed = false;
-                for (other, tool) in &self.data.tools {
-                    if tool.command == "npx"
-                        && crate::npx::matches(&cmd, &tool.args)
-                        && tool
-                            .args
-                            .get(2)
-                            .is_some_and(|s| std::ffi::OsStr::new(s) == spec)
-                        && (tool.version_probe().is_some() || tool.help_probe().is_some())
-                        && cache.tools.get(other).and_then(|e| e.prepared) != Some(stamp)
-                    {
-                        self.refresh_entry(other, false, false, Some(stamp))?;
-                        changed = true;
-                    }
-                }
-                if changed {
-                    cache = self.snapshot()?.0;
+        let plan = probe::Plan::new(self.data, name, None, true).inspect_err(|err| {
+            probe::log_failure(self.data, name, t, &args, err.to_string());
+        })?;
+        if let (Some((cmd, index)), Some(stamp)) = (&plan.original, plan.stamp) {
+            let spec = cmd.get_args().nth(*index).unwrap();
+            let mut changed = false;
+            for (other, tool) in &self.data.tools {
+                if crate::npx::spec_index(cmd, &tool.command, &tool.args)
+                    .and_then(|i| tool.args.get(i))
+                    .is_some_and(|s| std::ffi::OsStr::new(s) == spec)
+                    && (tool.version_probe().is_some() || tool.help_probe().is_some())
+                    && cache.tools.get(other).and_then(|e| e.prepared) != Some(stamp)
+                {
+                    self.refresh_entry(other, false, false, Some(stamp))?;
+                    changed = true;
                 }
             }
-            prepared = Some(node);
+            if changed {
+                cache = self.snapshot()?.0;
+            }
         }
         let entry = cache.tools.remove(name).unwrap_or_default();
         if args.len() == 1 && args[0] == "--help" {
-            return self.show_help(name, t, &entry);
+            return self.show_help(name, t, &entry, plan);
         }
         // A separate diagnostic executable never owns the tool's arguments.
         let matches = |a: &&[String]| args.iter().eq(a.iter().map(std::ffi::OsStr::new));
@@ -614,10 +606,9 @@ impl<'a> Registry<'a> {
             .help_probe()
             .and_then(|(cmd, a)| cmd.is_none().then_some(a));
         if let Some(exact) = v.or_else(|| help.filter(matches)) {
-            let output = probe::run(
+            let output = plan.run(
                 self.data,
                 name,
-                None,
                 exact,
                 if v.is_some() { "version" } else { "help" },
             );
@@ -627,13 +618,13 @@ impl<'a> Registry<'a> {
             }
             return Ok(output?.code);
         }
-        if !(prepared.is_some() && t.command == "npx")
+        if !(plan.original.is_some() && matches!(t.command.as_str(), "npx" | "bunx"))
             && (t.version_probe().is_some() || t.help_probe().is_some())
             && entry.due(t)
         {
             self.start(name, false);
         }
-        probe::invoke(self.data, name, t, &args, prepared)
+        plan.run(self.data, name, &args, "command").map(|o| o.code)
     }
 }
 

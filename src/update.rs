@@ -13,7 +13,7 @@ use std::{
 const API: &str = "https://api.github.com/repos/kucharskill/CLIHub/releases/latest";
 const PREFIX: &str = "https://github.com/kucharskill/CLIHub/releases/download/";
 
-fn digest(path: &Path) -> Result<String> {
+pub(crate) fn digest(path: &Path) -> Result<String> {
     let mut hash = Sha256::new();
     io::copy(&mut File::open(path)?, &mut hash)?;
     Ok(format!("sha256:{:x}", hash.finalize()))
@@ -110,7 +110,7 @@ pub fn start(exe: &Path, source: &serde_json::Value) {
     }
 }
 
-fn fetch(url: &str, out: &Path, limit: &str) -> Result<()> {
+pub(crate) fn fetch(url: &str, out: &Path, limit: &str) -> Result<()> {
     let curl =
         std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?)
             .join("System32/curl.exe");
@@ -131,9 +131,10 @@ fn fetch(url: &str, out: &Path, limit: &str) -> Result<()> {
         ])
         .arg(out)
         .arg(url)
+        .stdin(Stdio::null())
         .status()?;
     if !status.success() {
-        return Err("GitHub download failed".into());
+        return Err("HTTPS download failed".into());
     }
     Ok(())
 }

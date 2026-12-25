@@ -1,0 +1,62 @@
+// Exercise routing offline. A renamed Node executable interprets the "x" fixture.
+const fs=require('node:fs');
+const path=require('node:path');
+const assert=require('node:assert/strict');
+const {spawnSync}=require('node:child_process');
+const exe=process.env.CHUB_TEST_EXE, cwd=path.dirname(exe);
+const config=path.join(cwd,'chub.json');
+const original=fs.readFileSync(config);
+const cfg=JSON.parse(original);
+const root=path.join(process.env.TEMP,'chub');
+const file=(...parts)=>path.join(root,'runtimes',...parts);
+const env={...process.env,PATH:path.join(process.env.SystemRoot,'System32')};
+const call=(...args)=>{
+  const r=spawnSync(exe,args,{cwd,env,encoding:'utf8',timeout:10000});
+  assert.equal(r.status,0,r.stderr || String(r.error));
+  return r.stdout.trim();
+};
+const runtime=name=>{
+  const dir=file(name,'v-test');
+  fs.mkdirSync(dir,{recursive:true});
+  fs.copyFileSync(process.execPath,path.join(dir,name+'.exe'));
+  fs.utimesSync(path.join(dir,name+'.exe'),new Date(),new Date());
+  fs.writeFileSync(file(name,'current'),'v-test');
+  return dir;
+};
+const node=runtime('node'), bun=runtime('bun');
+const scripts=path.join(node,'node_modules/npm/bin');
+fs.mkdirSync(scripts,{recursive:true});
+fs.writeFileSync(path.join(scripts,'npm-cli.js'),
+  'if(process.argv[2]==="view"){require("fs").appendFileSync("view-count","1");console.log(JSON.stringify("1.2.3"))}else console.log("npm");');
+fs.writeFileSync(path.join(scripts,'npx-cli.js'),'console.log(JSON.stringify(process.argv.slice(2)))');
+fs.writeFileSync(path.join(cwd,'x'),String.raw`
+const args=process.argv.slice(2);
+if(args[0]==='--silent' && args[1]==='test-package@1.2.3'){
+  if(args[2]==='-v'){console.log('1.2.3');process.exit(0)}
+  if(args[2]==='-h'){console.log('usage from bun');process.exit(0)}
+}
+console.log(JSON.stringify([process.execPath,...args]));
+`);
+try{
+  const args=['-y','--prefer-online','test-package@latest'];
+  const user=['--','a\nb','', 'a "b"', 'x&y'];
+  const bunExe=path.join(bun,'bun.exe');
+  assert.equal(call('npm','--version'),'npm');
+  assert.deepEqual(JSON.parse(call('npx',...args,...user)),[...args,...user]);
+  assert.deepEqual(JSON.parse(call('bunx',...user)),[bunExe,...user]);
+  const vars=JSON.parse(call('node','-p','JSON.stringify([process.execPath,process.env.PATH,process.env.NPM_CONFIG_CACHE,process.env.BUN_INSTALL_CACHE_DIR])'));
+  assert.equal(vars[0],path.join(node,'node.exe'));
+  assert.deepEqual(vars[1].split(';').slice(0,2),[node,bun]);
+  assert.deepEqual(vars.slice(2),['npm','bun'].map(n=>path.join(root,'cache',n)));
+  cfg.tools.example={command:'npx',args,description:'fixture',version:{args:['-v']},help:{command:'npx',args:[...args,'-h']}};
+  cfg.tools.alternate={command:'bunx',args:['test-package@latest'],description:'fixture',version:{args:['-v']}};
+  fs.writeFileSync(config,JSON.stringify(cfg));
+  assert.match(call('example','--help'),/Version: 1\.2\.3[\s\S]+usage from bun/);
+  assert.deepEqual(JSON.parse(call('example',...user)),[bunExe,'--silent','test-package@1.2.3',...user]);
+  assert.deepEqual(JSON.parse(call('alternate',...user)),[bunExe,'test-package@1.2.3',...user]);
+  assert.equal(fs.readFileSync(path.join(cwd,'view-count'),'utf8'),'1');
+  console.log('Private runtime checks passed');
+}finally{
+  fs.writeFileSync(config,original);
+  call();
+}

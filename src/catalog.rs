@@ -152,6 +152,7 @@ impl Catalog {
         for (i, (name, t)) in self.tools.iter().enumerate() {
             let reason = match self.chain(name) {
                 Err(err) => Some(err),
+                Ok(chain) if self.private_engine(chain.program, &chain.extra) => None,
                 Ok(chain) => available
                     .entry((chain.program, chain.extra))
                     .or_insert_with_key(|(program, extra)| search(program, extra).err())

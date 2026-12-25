@@ -33,6 +33,8 @@ try {
 {
   "skill": { "slug": "cli-hub" },
   "tools": {
+    "bun": { "command": "bun", "description": "Run JavaScript and TypeScript with Bun.", "tags": ["development"], "version": { "args": ["--version"] } },
+    "bunx": { "command": "bun", "args": ["x"], "description": "Run npm package executables with Bun x.", "tags": ["development"], "version": { "args": ["--version"] } },
     "node": { "command": "node", "description": "Run JavaScript with Node.js.", "tags": ["development"] },
     "npm": { "command": "node", "args": ["{commandDir}/node_modules/npm/bin/npm-cli.js"], "aliasArgs": ["--loglevel=warn"], "description": "Manage Node.js packages and run project scripts.", "tags": ["development"] },
     "npx": { "command": "node", "args": ["{commandDir}/node_modules/npm/bin/npx-cli.js"], "aliasArgs": ["--loglevel=warn"], "description": "Run commands from npm packages.", "tags": ["development"] },

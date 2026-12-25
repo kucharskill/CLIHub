@@ -122,39 +122,77 @@ pub fn log_failure(
     }
 }
 
-pub fn invoke(
-    data: &Catalog,
-    name: &str,
-    t: &Tool,
-    args: &[std::ffi::OsString],
-    prepared: Option<std::process::Command>,
-) -> Result<i32> {
-    let (mut cmd, package) = data.run(name, None).inspect_err(|err| {
-        log_failure(data, name, t, args, err.to_string());
-    })?;
-    cmd.args(args);
-    let capture = data.logging && piped();
-    let log = Log::start(data.logging, name, &cmd, "command", capture);
-    let resolved = match prepared {
-        Some(mut node) => {
-            node.args(args);
-            Ok(node)
-        }
-        None => super::npx::resolve(cmd, package, true, name),
-    };
-    let result = resolved.and_then(|mut cmd| {
-        if capture && log.is_some() {
-            execute(cmd, true, false, log.clone()).map(|out| out.code)
+pub struct Plan {
+    pub original: Option<(std::process::Command, usize)>,
+    pub prepared: std::process::Command,
+    pub stamp: Option<jiff::Timestamp>,
+}
+
+impl Plan {
+    pub fn new(
+        data: &Catalog,
+        name: &str,
+        diagnostic: Option<(&str, &[String])>,
+        live: bool,
+    ) -> Result<Self> {
+        let (command, package) = data.run(name, diagnostic)?;
+        let (prepared, stamp) = if let Some(index) = package {
+            super::npx::prepare(&command, index, live, name)?
         } else {
-            cmd.status()
-                .map(|status| status.code().unwrap_or(1))
-                .map_err(Into::into)
-        }
-    });
-    if let Some(log) = log {
-        log.finish(&result, capture)
+            // Keep the original plan for logging only when package resolution changes it.
+            return Ok(Self {
+                original: None,
+                prepared: command,
+                stamp: None,
+            });
+        };
+        Ok(Self {
+            original: package.map(|i| (command, i)),
+            prepared,
+            stamp,
+        })
     }
-    result
+
+    pub fn run(
+        mut self,
+        data: &Catalog,
+        name: &str,
+        args: &[impl AsRef<std::ffi::OsStr>],
+        kind: &str,
+    ) -> Result<Output> {
+        self.prepared.args(args);
+        let live = matches!(kind, "command" | "help" | "version");
+        let save = kind != "command";
+        let capture = !live || (data.logging && piped());
+        let shown = if let Some((cmd, _)) = &mut self.original {
+            cmd.args(args)
+        } else {
+            &self.prepared
+        };
+        let log = Log::start(data.logging, name, shown, kind, capture);
+        let result = if save || (capture && log.is_some()) {
+            execute(self.prepared, live, save, log.clone().filter(|_| capture))
+        } else {
+            self.prepared
+                .status()
+                .map(|status| Output {
+                    code: status.code().unwrap_or(1),
+                    stdout: vec![],
+                    stderr: vec![],
+                })
+                .map_err(Into::into)
+        };
+        if let Some(log) = log {
+            log.finish(
+                &result
+                    .as_ref()
+                    .map(|o| o.code)
+                    .map_err(|e| e.to_string().into()),
+                capture,
+            );
+        }
+        result
+    }
 }
 
 pub fn run(
@@ -164,23 +202,18 @@ pub fn run(
     args: &[String],
     kind: &str,
 ) -> Result<Output> {
-    let (mut cmd, package) = data.run(name, diagnostic)?;
-    cmd.args(args);
-    let live = matches!(kind, "help" | "version");
-    let capture = !live || piped();
-    let log = Log::start(data.logging, name, &cmd, kind, capture);
-    let result = super::npx::resolve(cmd, package, live, name)
-        .and_then(|cmd| execute(cmd, live, true, log.clone().filter(|_| capture)));
-    if let Some(log) = log {
-        log.finish(
-            &result
-                .as_ref()
-                .map(|v| v.code)
-                .map_err(|e| e.to_string().into()),
-            capture,
-        )
-    }
-    result
+    Plan::new(
+        data,
+        name,
+        diagnostic.map(|cmd| (cmd, args)),
+        matches!(kind, "help" | "version"),
+    )?
+    .run(
+        data,
+        name,
+        if diagnostic.is_some() { &[] } else { args },
+        kind,
+    )
 }
 
 pub(super) fn execute(

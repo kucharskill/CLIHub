@@ -10,6 +10,8 @@ use std::{env, fs, path::PathBuf, process::Command};
 struct Record {
     checked: i64,
     prepared: Option<jiff::Timestamp>,
+    #[serde(default)]
+    bun: bool,
     bin: PathBuf,
     gyp: Option<PathBuf>,
     entry: PathBuf,
@@ -135,9 +137,6 @@ pub fn resolve(
     prepare: impl FnOnce() -> Result<String>,
     lookup: impl Fn(&str) -> Result<(PathBuf, Option<String>)>,
 ) -> Result<(PathBuf, String, Option<jiff::Timestamp>)> {
-    let key = hash(package);
-    let file = location(&key);
-    let lock_path = file.with_extension("lock");
     let path = cmd
         .get_envs()
         .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
@@ -147,8 +146,10 @@ pub fn resolve(
         .as_ref()
         .and_then(|p| p.to_str())
         .filter(|p| !p.is_empty());
-    let hit = || {
-        let r = read(&file)?;
+    let hit = |r: Record| {
+        if r.bun {
+            return None;
+        }
         let bin = r.bin.to_str()?;
         if !shared_bin(&r.bin, package, &r.entry) {
             return None;
@@ -173,37 +174,86 @@ pub fn resolve(
             Some(r.prepared.unwrap_or(jiff::Timestamp::UNIX_EPOCH)),
         ))
     };
-    if let Some(found) = hit() {
+    cached(package, target, hit, |file| {
+        let full = prepare()?;
+        let (entry, version) = lookup(&full)?;
+        let mut prepared = None;
+        if let Some(prefix) = base.and_then(|base| full.strip_suffix(base)?.strip_suffix(';'))
+            && let Some(bin) = env::split_paths(prefix).find(|p| shared_bin(p, package, &entry))
+            && let Some(version) = version
+        {
+            prepared = Some(jiff::Timestamp::now());
+            let record = Record {
+                bun: false,
+                prepared,
+                checked: jiff::Timestamp::now().as_second(),
+                bin,
+                gyp: env::split_paths(prefix)
+                    .find(|p| p.is_absolute() && p.ends_with("node-gyp-bin")),
+                entry: entry.clone(),
+                version,
+            };
+            save_atomic(file, &serde_json::to_string(&record)?)?;
+        }
+        Ok((entry, full, prepared))
+    })
+}
+fn cached<T>(
+    package: &str,
+    target: &str,
+    hit: impl Fn(Record) -> Option<T>,
+    prepare: impl FnOnce(&std::path::Path) -> Result<T>,
+) -> Result<T> {
+    let key = hash(package);
+    let file = location(&key);
+    let lock_path = file.with_extension("lock");
+    if let Some(found) = read(&file).and_then(&hit) {
         let _ = schedule(&lock_path, &key, target);
         return Ok(found);
     }
     fs::create_dir_all(file.parent().unwrap())?;
     let guard = lock(&lock_path)?;
     guard.lock()?;
-    if let Some(found) = hit() {
+    if let Some(found) = read(&file).and_then(&hit) {
         return Ok(found);
     }
     guard.set_modified(std::time::SystemTime::now())?;
-    let full = prepare()?;
-    let (entry, version) = lookup(&full)?;
-    let mut prepared = None;
-    if let Some(prefix) = base.and_then(|base| full.strip_suffix(base)?.strip_suffix(';'))
-        && let Some(bin) = env::split_paths(prefix).find(|p| shared_bin(p, package, &entry))
-        && let Some(version) = version
-    {
-        prepared = Some(jiff::Timestamp::now());
-        let record = Record {
-            prepared,
-            checked: jiff::Timestamp::now().as_second(),
-            bin,
-            gyp: env::split_paths(prefix).find(|p| p.is_absolute() && p.ends_with("node-gyp-bin")),
-            entry: entry.clone(),
-            version,
-        };
-        save_atomic(&file, &serde_json::to_string(&record)?)?;
-    }
-    Ok((entry, full, prepared))
+    prepare(&file)
 }
+
+// Bun owns the installation. Pin only the exact registry version for this cache generation.
+pub fn bun(
+    package: &str,
+    target: &str,
+    exe: &std::path::Path,
+    latest: impl FnOnce() -> Result<String>,
+) -> Result<(String, Option<jiff::Timestamp>)> {
+    cached(
+        package,
+        target,
+        |r| {
+            (r.bun && r.entry == exe && crate::npx::valid_version(&r.version))
+                .then_some((r.version, r.prepared))
+        },
+        |file| {
+            let version = latest()?;
+            let now = jiff::Timestamp::now();
+            let prepared = Some(now);
+            let record = Record {
+                bun: true,
+                bin: PathBuf::new(),
+                gyp: None,
+                entry: exe.to_owned(),
+                version: version.clone(),
+                checked: now.as_second(),
+                prepared,
+            };
+            save_atomic(file, &serde_json::to_string(&record)?)?;
+            Ok((version, prepared))
+        },
+    )
+}
+
 #[test]
 fn refresh_boundary() {
     let now = std::time::SystemTime::now();

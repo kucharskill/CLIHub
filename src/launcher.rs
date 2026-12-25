@@ -21,6 +21,16 @@ pub(crate) struct Chain<'a> {
 }
 
 impl Catalog {
+    pub fn private_engine(&self, program: &str, extra: &[String]) -> bool {
+        cfg!(windows)
+            && matches!(program, "node" | "bun")
+            && extra.is_empty()
+            && self
+                .tools
+                .get(program)
+                .is_some_and(|t| t.command == program && t.args.is_empty())
+    }
+
     pub(crate) fn chain<'a>(&'a self, mut name: &'a str) -> std::result::Result<Chain<'a>, String> {
         let mut steps = Vec::new();
         let mut extra = Vec::new();
@@ -46,18 +56,24 @@ impl Catalog {
     pub(crate) fn run(
         &self,
         name: &str,
-        diagnostic: Option<&str>,
+        diagnostic: Option<(&str, &[String])>,
     ) -> Result<(Command, Option<usize>)> {
-        let mut chain = self.chain(diagnostic.unwrap_or(name))?;
+        let target = diagnostic.map_or(name, |(cmd, _)| cmd);
+        let mut chain = self.chain(target)?;
         if diagnostic.is_some() {
             chain.extra.extend_from_slice(&self.tools[name].search_path);
         }
-        let file = search(chain.program, &chain.extra).map_err(|reason| {
-            format!(
-                "Currently unavailable. {} Check PATH and searchPath.",
-                chain_error(diagnostic.unwrap_or(name), &chain.steps, &reason)
-            )
-        })?;
+        let managed = self.private_engine(chain.program, &chain.extra);
+        let file = if managed {
+            crate::engines::ensure(chain.program)?
+        } else {
+            search(chain.program, &chain.extra).map_err(|reason| {
+                format!(
+                    "Currently unavailable. {} Check PATH and searchPath.",
+                    chain_error(target, &chain.steps, &reason)
+                )
+            })?
+        };
         let mut cmd = Command::new(&file);
         let mut package = None;
         for (i, step) in chain.steps.iter().enumerate().rev() {
@@ -67,14 +83,63 @@ impl Catalog {
             } else {
                 step.alias_args.as_slice()
             };
-            if step.command == "npx" && npx::matches(&cmd, &step.args) {
-                package = Some(cmd.get_args().len() + 2);
+            if let Some(index) = npx::spec_index(&cmd, &step.command, &step.args) {
+                package = Some(cmd.get_args().len() + index);
             }
             for arg in step.args.iter().chain(extra) {
                 if let Some(rel) = arg.strip_prefix("{commandDir}/") {
                     cmd.arg(file.with_file_name(rel));
                 } else {
                     cmd.arg(arg);
+                }
+            }
+        }
+        if let Some((program, args)) = diagnostic {
+            if let Some(index) = npx::spec_index(&cmd, program, args) {
+                package = Some(cmd.get_args().len() + index);
+            }
+            cmd.args(args);
+        }
+        if managed {
+            if chain.program == "bun" {
+                crate::engines::environment(
+                    &mut cmd,
+                    &crate::engines::ensure("node")?,
+                    Some(&file),
+                )?;
+            } else {
+                let internal = cmd.get_args().next().is_some_and(|a| {
+                    Path::new(a) == file.with_file_name("node_modules/npm/bin/npx-cli.js")
+                }) && (diagnostic.is_some()
+                    || chain.steps.iter().any(|t| t.command == "npx"));
+                let bun = if internal {
+                    Some(crate::engines::ensure("bun")?)
+                } else {
+                    None
+                };
+                crate::engines::environment(&mut cmd, &file, bun.as_deref())?;
+                if let Some(bun) = bun {
+                    let mut x = Command::new(bun);
+                    for (k, v) in cmd.get_envs() {
+                        if let Some(v) = v {
+                            x.env(k, v);
+                        }
+                    }
+                    x.args(["x", "--silent"]);
+                    let skip = cmd
+                        .get_args()
+                        .skip(1)
+                        .take_while(|a| {
+                            matches!(
+                                a.to_str(),
+                                Some("-y" | "--yes" | "--prefer-online" | "--loglevel=warn")
+                            )
+                        })
+                        .count()
+                        + 1;
+                    x.args(cmd.get_args().skip(skip));
+                    package = package.map(|i| i - skip + 2);
+                    cmd = x;
                 }
             }
         }

@@ -5,36 +5,40 @@ use std::{
     process::{Command, Stdio},
 };
 
-// Match only a registered Node-based npx alias, before appending caller arguments.
-pub fn matches(cmd: &Command, args: &[String]) -> bool {
-    let [yes, online, spec, ..] = args else {
-        return false;
-    };
-    if !cfg!(windows)
-        || yes != "-y"
-        || online != "--prefer-online"
-        || !cmd
-            .get_args()
-            .next()
-            .is_some_and(|s| Path::new(s).ends_with("npx-cli.js"))
-    {
-        return false;
+// Only configured arguments can identify a package. Never interpret caller arguments here.
+pub fn spec_index(cmd: &Command, command: &str, args: &[String]) -> Option<usize> {
+    if !cfg!(windows) {
+        return None;
     }
-    let Some(name) = spec.strip_suffix("@latest") else {
-        return false;
+    let index = match (command, args) {
+        ("npx", [yes, online, _, ..])
+            if yes == "-y"
+                && online == "--prefer-online"
+                && (is_bun(cmd)
+                    || cmd
+                        .get_args()
+                        .next()
+                        .is_some_and(|s| Path::new(s).ends_with("npx-cli.js"))) =>
+        {
+            2
+        }
+        ("bunx", _) if is_bun(cmd) => 0,
+        _ => return None,
     };
+    let name = args.get(index)?.strip_suffix("@latest")?;
     let valid = |s: &str| {
         !s.is_empty()
             && !s.starts_with(['.', '-'])
             && s.bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
     };
-    match name.strip_prefix('@') {
+    let valid_name = match name.strip_prefix('@') {
         Some(scoped) => scoped
             .split_once('/')
             .is_some_and(|(scope, pkg)| valid(scope) && valid(pkg)),
         None => valid(name),
-    }
+    };
+    valid_name.then_some(index)
 }
 
 fn entry(path: &str, name: &str) -> Result<(PathBuf, Option<String>)> {
@@ -80,8 +84,15 @@ fn entry(path: &str, name: &str) -> Result<(PathBuf, Option<String>)> {
     Err(format!("npx did not expose {name} on PATH").into())
 }
 
+fn is_bun(cmd: &Command) -> bool {
+    Path::new(cmd.get_program()).ends_with("bun.exe")
+        && cmd.get_args().next().is_some_and(|s| s == "x")
+}
 fn command(cmd: &Command) -> Command {
-    let mut child = Command::new(cmd.get_program());
+    child(cmd, Path::new(cmd.get_program()))
+}
+fn child(cmd: &Command, exe: &Path) -> Command {
+    let mut child = Command::new(exe);
     for (key, value) in cmd.get_envs() {
         if let Some(value) = value {
             child.env(key, value);
@@ -92,17 +103,29 @@ fn command(cmd: &Command) -> Command {
 
 fn latest(cmd: &Command, name: &str, live: bool) -> Result<String> {
     let spec = &format!("{name}@latest");
-    let mut view = command(cmd);
-    let script = Path::new(cmd.get_args().next().unwrap()).with_file_name("npm-cli.js");
-    view.arg(script).args([
-        "view",
-        spec,
-        "version",
-        "--json",
-        "--prefer-online",
-        "--loglevel=warn",
-        "--workspaces=false",
-    ]);
+    let (mut view, script) = if is_bun(cmd) {
+        let node = crate::engines::ensure("node")?;
+        (
+            child(cmd, &node),
+            node.with_file_name("node_modules/npm/bin/npm-cli.js"),
+        )
+    } else {
+        (
+            command(cmd),
+            Path::new(cmd.get_args().next().unwrap()).with_file_name("npm-cli.js"),
+        )
+    };
+    view.env("NPM_CONFIG_UPDATE_NOTIFIER", "false")
+        .arg(script)
+        .args([
+            "view",
+            spec,
+            "version",
+            "--json",
+            "--prefer-online",
+            "--loglevel=warn",
+            "--workspaces=false",
+        ]);
     let result: serde_json::Value = serde_json::from_str(&output(view, live)?)?;
     let version = match result.as_array().map(Vec::as_slice) {
         Some([v]) => v.as_str(),
@@ -112,14 +135,18 @@ fn latest(cmd: &Command, name: &str, live: bool) -> Result<String> {
     .ok_or("Expected one npm version")?
     .to_owned();
     // A moving tag can replace files still needed by an earlier invocation.
-    if !regex_lite::Regex::new(
-        r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?$",
-    )?
-    .is_match(&version)
-    {
+    if !valid_version(&version) {
         return Err("Invalid npm version".into());
     }
     Ok(version)
+}
+
+pub fn valid_version(version: &str) -> bool {
+    static VERSION: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| {
+        regex_lite::Regex::new(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?$")
+            .unwrap()
+    });
+    VERSION.is_match(version)
 }
 
 pub fn check(
@@ -135,11 +162,6 @@ pub fn check(
     })
 }
 
-pub fn resolve(cmd: Command, package: Option<usize>, live: bool, target: &str) -> Result<Command> {
-    let Some(index) = package else { return Ok(cmd) };
-    prepare(&cmd, index, live, target).map(|(cmd, _)| cmd)
-}
-
 pub fn prepare(
     cmd: &Command,
     index: usize,
@@ -147,6 +169,17 @@ pub fn prepare(
     target: &str,
 ) -> Result<(Command, Option<jiff::Timestamp>)> {
     let name = crate::runtime_cache::package(cmd, index)?;
+    if is_bun(cmd) {
+        let (version, stamp) =
+            crate::runtime_cache::bun(name, target, Path::new(cmd.get_program()), || {
+                latest(cmd, name, live)
+            })?;
+        let mut x = command(cmd);
+        x.args(cmd.get_args().take(index))
+            .arg(format!("{name}@{version}"))
+            .args(cmd.get_args().skip(index + 1));
+        return Ok((x, stamp));
+    }
     let (entry, path, prepared) = crate::runtime_cache::resolve(
         name,
         target,

@@ -1,4 +1,5 @@
 mod catalog;
+mod engines;
 mod launcher;
 use catalog::{Catalog, Tool, ToolText, valid_slug};
 use std::{
