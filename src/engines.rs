@@ -1,10 +1,5 @@
 //! Private Windows runtimes. The executable mtime is the only update clock.
-use crate::{
-    Result,
-    metadata::lock,
-    save_atomic,
-    update::{digest, fetch},
-};
+use crate::{Result, http::fetch, metadata::lock, save_atomic, update::digest};
 use std::{
     env, fs,
     io::Write,
@@ -38,8 +33,42 @@ struct Release {
     folder: String,
 }
 
+fn curl_release(line: &str) -> Result<Release> {
+    let (build, sha) = line
+        .trim()
+        .strip_prefix("SHA256 (curl-")
+        .and_then(|s| s.split_once("-win64-mingw.zip) = "))
+        .ok_or("Invalid curl checksum")?;
+    let (version, revision) = build.split_once('_').ok_or("Invalid curl build")?;
+    if version.split('.').count() != 3
+        || !version
+            .split('.')
+            .chain([revision])
+            .all(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
+        || sha.len() != 64
+        || !sha.bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        return Err("Invalid curl release".into());
+    }
+    let folder = format!("curl-{build}-win64-mingw");
+    Ok(Release {
+        version: version.into(),
+        url: format!("https://curl.se/windows/dl-{build}/{folder}.zip"),
+        sha: format!("sha256:{sha}"),
+        folder,
+    })
+}
+
 fn latest(name: &str, work: &Path) -> Result<Release> {
     let file = work.join("release.json");
+    if name == "curl" {
+        fetch(
+            "https://curl.se/windows/latest.cgi?p=win64-mingw.zip.txt",
+            &file,
+            4096,
+        )?;
+        return curl_release(&fs::read_to_string(file)?);
+    }
     fetch(
         match name {
             "node" => "https://nodejs.org/dist/index.json",
@@ -47,7 +76,7 @@ fn latest(name: &str, work: &Path) -> Result<Release> {
             _ => BUN_API,
         },
         &file,
-        "4194304",
+        4194304,
     )?;
     let json: serde_json::Value = serde_json::from_slice(&fs::read(&file)?)?;
     let version = if name == "node" {
@@ -69,7 +98,7 @@ fn latest(name: &str, work: &Path) -> Result<Release> {
         let folder = format!("node-v{version}-win-x64");
         let archive = format!("{folder}.zip");
         let url = format!("{NODE}/v{version}");
-        fetch(&format!("{url}/SHASUMS256.txt"), &file, "1048576")?;
+        fetch(&format!("{url}/SHASUMS256.txt"), &file, 1048576)?;
         let sums = fs::read_to_string(&file)?;
         let sum = sums
             .lines()
@@ -117,6 +146,7 @@ fn latest(name: &str, work: &Path) -> Result<Release> {
 
 fn complete(exe: &Path, name: &str) -> bool {
     exe.is_file()
+        && (name != "curl" || exe.with_file_name("libcurl-x64.dll").is_file())
         && (name != "uv" || exe.with_file_name("uvx.exe").is_file())
         && (name != "node"
             || ["npm-cli.js", "npx-cli.js"]
@@ -165,7 +195,9 @@ fn matches_version(exe: &Path, version: &str, cwd: &Path) -> Result<bool> {
             .output()?;
         let text = String::from_utf8_lossy(&out.stdout);
         let matches = match path.file_stem().and_then(|s| s.to_str()) {
-            Some(tool @ ("uv" | "uvx")) => text.split_whitespace().take(2).eq([tool, version]),
+            Some(tool @ ("uv" | "uvx" | "curl")) => {
+                text.split_whitespace().take(2).eq([tool, version])
+            }
             _ => text.trim().trim_start_matches('v') == version,
         };
         if !out.status.success() || !matches {
@@ -194,7 +226,12 @@ fn install(
         .join("System32/tar.exe");
     let mut unpack = Command::new(tar);
     unpack.arg("-xf").arg(archive).arg("-C").arg(stage.path());
-    if release.folder.is_empty() {
+    if name == "curl" {
+        unpack
+            .arg("--strip-components=2")
+            .arg(format!("{}/bin/curl.exe", release.folder))
+            .arg(format!("{}/bin/libcurl-x64.dll", release.folder));
+    } else if release.folder.is_empty() {
         unpack.args(["uv.exe", "uvx.exe"]);
     } else {
         unpack.arg("--strip-components=1").arg(&release.folder);
@@ -206,6 +243,9 @@ fn install(
     }
     if !matches_version(&exe, &release.version, stage.path())? {
         return Err(format!("Unexpected {name} version").into());
+    }
+    if name == "curl" {
+        fs::write(stage.path().join("archive.sha256"), &release.sha)?;
     }
     // Newly switched files must not advance the clock before the set is ready.
     if clock {
@@ -283,12 +323,15 @@ fn refresh(dir: &Path, name: &str, current: Option<&Path>, clock: bool) -> Resul
     let work = tempfile::tempdir_in(dir)?;
     let release = latest(name, work.path())?;
     if let Some(exe) = current
+        && (name != "curl"
+            || fs::read_to_string(exe.with_file_name("archive.sha256"))
+                .is_ok_and(|s| s == release.sha))
         && matches_version(exe, &release.version, work.path())?
     {
         return Ok(exe.to_owned());
     }
     let archive = work.path().join("download.zip");
-    fetch(&release.url, &archive, "268435456")?;
+    fetch(&release.url, &archive, 268435456)?;
     install(dir, name, current, release, &archive, clock)
 }
 
@@ -586,24 +629,12 @@ fn prepare_at(
 pub struct Engines(Vec<PathBuf>);
 
 impl Engines {
-    pub fn prepare(catalog: &crate::Catalog, needs_node: bool, needs_bun: bool) -> Result<Self> {
-        let registered = |key: &str| {
-            catalog
-                .tools
-                .get(key)
-                .is_some_and(|t| catalog.private_engine(key, &t.search_path))
-        };
-        let mut names = Vec::new();
-        if needs_node || registered("node") {
-            names.push("node");
-        }
-        if needs_bun || registered("bun") {
-            names.push("bun");
-        }
-        if registered("uv") || registered("uvx") {
-            names.push("uv");
-        }
-        Ok(Self(prepare_at(&root().join("runtimes"), &names, refresh)?))
+    pub fn prepare() -> Result<Self> {
+        Ok(Self(prepare_at(
+            &root().join("runtimes"),
+            &["node", "bun", "uv", "curl"],
+            refresh,
+        )?))
     }
 
     pub fn file(&self, name: &str) -> Result<PathBuf> {
@@ -659,6 +690,17 @@ pub fn active_node() -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn curl_checks_build_and_digest() {
+        let hash = "a".repeat(64);
+        let line = format!("SHA256 (curl-8.1.0_2-win64-mingw.zip) = {hash}");
+        let r = curl_release(&line).unwrap();
+        assert_eq!(r.version, "8.1.0");
+        assert_eq!(r.sha, format!("sha256:{hash}"));
+        assert!(r.url.ends_with("/dl-8.1.0_2/curl-8.1.0_2-win64-mingw.zip"));
+        assert!(curl_release(&line.replace("_2", "_../")).is_err());
+        assert!(curl_release(&line[..line.len() - 1]).is_err());
+    }
     #[test]
     fn one_clock_controls_all_runtimes_and_only_advances_on_success() -> Result<()> {
         let tmp = tempfile::tempdir()?;

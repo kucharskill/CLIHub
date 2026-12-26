@@ -1,16 +1,15 @@
 use super::Result;
+use crate::http::fetch;
 use sha2::{Digest, Sha256};
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 use std::{
     fs::{self, File},
     io::{self, Write},
     path::Path,
-    process::{Command, Stdio},
+    process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const API: &str = "https://api.github.com/repos/kucharskill/CLIHub/releases/latest";
+pub(crate) const API: &str = "https://api.github.com/repos/kucharskill/CLIHub/releases/latest";
 const PREFIX: &str = "https://github.com/kucharskill/CLIHub/releases/download/";
 
 pub(crate) fn digest(path: &Path) -> Result<String> {
@@ -42,13 +41,19 @@ fn install(exe: &Path, source: &Path, expected: &str) -> Result<()> {
     Ok(())
 }
 
-fn lock(exe: &Path) -> Result<File> {
+fn open_lock(root: &Path) -> Result<File> {
+    fs::create_dir_all(root)?;
     let f = File::options()
         .create(true)
         .truncate(false)
         .write(true)
         .read(true)
-        .open(exe.with_extension("lock"))?;
+        .open(root.join("update.lock"))?;
+    Ok(f)
+}
+
+fn lock(root: &Path) -> Result<File> {
+    let f = open_lock(root)?;
     f.try_lock()?;
     Ok(f)
 }
@@ -57,6 +62,7 @@ fn due(mut guard: &File) -> bool {
     let mut last = String::new();
     std::io::Read::read_to_string(&mut guard, &mut last).is_ok()
         && last
+            .trim_start_matches("pending:")
             .parse::<u64>()
             .ok()
             .is_none_or(|t| now().saturating_sub(t) >= 600)
@@ -74,8 +80,14 @@ pub fn local_source(source: &serde_json::Value) -> Option<&Path> {
     (path.is_absolute() && path.is_file() && File::open(path).is_ok()).then_some(path)
 }
 
+pub fn github(source: &serde_json::Value) -> bool {
+    source.is_null() || source.as_str() == Some(API)
+}
+
 pub fn start(exe: &Path, source: &serde_json::Value) {
-    let Ok(_guard) = lock(exe) else { return };
+    let Ok(mut guard) = lock(&crate::engines::root()) else {
+        return;
+    };
     let dir = exe.parent().unwrap();
     if let Ok(files) = dir.read_dir() {
         let prefix = format!("{}.exe.", exe.file_stem().unwrap().to_string_lossy());
@@ -90,67 +102,49 @@ pub fn start(exe: &Path, source: &serde_json::Value) {
             }
         }
     }
-    if !source.is_null() {
+    if !github(source) {
         if let Some(path) = local_source(source) {
             let _ = digest(path).and_then(|expected| install(exe, path, &expected));
         }
         return;
     }
-    if due(&_guard) {
-        drop(_guard);
+    // Reserve the check before spawning, even if several launchers start together.
+    if due(&guard) && stamp(&mut guard, "pending:").is_ok() {
         let mut worker = Command::new(exe);
-        #[cfg(windows)]
-        worker.creation_flags(0x08000000);
-        let _ = worker
-            .arg("--internal-update")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+        worker.arg("--internal-update");
+        if crate::background(worker).is_err() {
+            let _ = guard.set_len(0);
+        }
     }
 }
 
-pub(crate) fn fetch(url: &str, out: &Path, limit: &str) -> Result<()> {
-    let curl =
-        std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?)
-            .join("System32/curl.exe");
-    let mut cmd = Command::new(curl);
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
-    let status = cmd
-        .args([
-            "-q",
-            "-fsSL",
-            "--proto",
-            "=https",
-            "--max-time",
-            "30",
-            "--max-filesize",
-            limit,
-            "-o",
-        ])
-        .arg(out)
-        .arg(url)
-        .stdin(Stdio::null())
-        .status()?;
-    if !status.success() {
-        return Err("HTTPS download failed".into());
-    }
-    Ok(())
-}
-
-pub fn remote(exe: &Path) -> Result<()> {
-    let mut guard = lock(exe)?;
-    if !due(&guard) {
-        return Ok(());
-    }
+fn stamp(guard: &mut File, prefix: &str) -> Result<()> {
     use std::io::Seek;
     guard.rewind()?;
     guard.set_len(0)?;
-    write!(guard, "{}", now())?;
+    write!(guard, "{prefix}{}", now())?;
+    Ok(())
+}
+
+fn claim(root: &Path) -> Result<Option<File>> {
+    let mut guard = open_lock(root)?;
+    guard.lock()?;
+    let mut last = String::new();
+    std::io::Read::read_to_string(&mut guard, &mut last)?;
+    if !last.starts_with("pending:") {
+        return Ok(None);
+    }
+    stamp(&mut guard, "")?;
+    Ok(Some(guard))
+}
+
+pub fn remote(exe: &Path) -> Result<()> {
+    let Some(_guard) = claim(&crate::engines::root())? else {
+        return Ok(());
+    };
     let dir = exe.parent().unwrap();
     let data = tempfile::NamedTempFile::new_in(dir)?.into_temp_path();
-    fetch(API, &data, "2097152")?;
+    fetch(API, &data, 2097152)?;
     let release: serde_json::Value = serde_json::from_slice(&fs::read(&data)?)?;
     let asset = release["assets"]
         .as_array()
@@ -165,7 +159,7 @@ pub fn remote(exe: &Path) -> Result<()> {
         .filter(|s| s.starts_with("sha256:") && s.len() == 71)
         .ok_or("Missing SHA-256")?;
     if digest(exe)? != sha {
-        fetch(url, &data, "33554432")?;
+        fetch(url, &data, 33554432)?;
         install(exe, &data, sha)?;
     }
     Ok(())
@@ -176,14 +170,19 @@ mod tests {
     #[test]
     fn single_writer_and_throttle() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let exe = dir.path().join("chub.exe");
+        let exe = dir.path().to_owned();
         let mut guard = lock(&exe)?;
         assert!(lock(&exe).is_err());
         assert!(due(&guard));
-        write!(guard, "{}", now())?;
+        stamp(&mut guard, "pending:")?;
         drop(guard);
         assert!(!due(&lock(&exe)?));
-        fs::write(exe.with_extension("lock"), (now() - 601).to_string())?;
+        let owner = claim(&exe)?.unwrap();
+        assert!(lock(&exe).is_err());
+        drop(owner);
+        assert!(claim(&exe)?.is_none());
+        assert!(!due(&lock(&exe)?));
+        fs::write(exe.join("update.lock"), (now() - 601).to_string())?;
         assert!(due(&lock(&exe)?));
         Ok(())
     }

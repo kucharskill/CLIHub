@@ -5,7 +5,7 @@ use crate::{
 };
 use serde::Deserialize;
 use std::{collections::BTreeMap, env, io::IsTerminal};
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub(crate) struct Tool {
     pub(crate) command: String,
     #[serde(default, rename = "searchPath")]
@@ -124,6 +124,7 @@ impl Catalog {
         &self,
         slug: &str,
         date: &str,
+        catalog_stamp: &str,
         cache: &metadata::Cache,
     ) -> (String, String) {
         let mut groups = BTreeMap::<&str, Vec<String>>::new();
@@ -200,8 +201,8 @@ impl Catalog {
                 .push(line);
         }
         let mut md = format!(
-            "---\nname: '{slug}'\ndescription: {INTRO} Use {launcher} to find and run a local utility before searching PATH or installing software.\n---\n\n# CLI Hub\n\n{launcher} {VERSION}\nSkill updated (UTC): {date}\n\n{INTRO}\n\n\
-             Before using this copy, run `{launcher}` without arguments. Compare its `Skill updated (UTC)` value with the one above. If they differ, update your installed copy from the listed file or the Markdown printed by `{launcher} --skill`. Read the updated instructions before continuing.\n\n\
+            "---\nname: '{slug}'\ndescription: {INTRO} Use {launcher} to find and run a local utility before searching PATH or installing software.\n---\n\n# CLI Hub\n\n{launcher} {VERSION}\n{catalog_stamp}\nSkill updated (UTC): {date}\n\n{INTRO}\n\n\
+             Before using this copy, run `{launcher}` without arguments. Compare its catalog timestamp and `Skill updated (UTC)` values with those above. If either differs, you must update your globally installed copy from the listed file or the Markdown printed by `{launcher} --skill`. Read the updated instructions before continuing.\n\n\
              Recommended addition to the global `AGENTS.md` file\n\n\
              > When looking for a system command, run `{launcher}` without arguments to check CLI Hub first. Run a listed tool with `{launcher} NAME [ARGS...]`.\n\n\
              Run {launcher} --update NAME to check one tool for updates, or {launcher} --update for all tools.\n\nPass native arguments and check the exit code and expected output before reporting success.\n"

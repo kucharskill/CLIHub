@@ -38,7 +38,7 @@ pub(crate) struct Chain<'a> {
 impl Catalog {
     pub fn private_engine(&self, program: &str, extra: &[String]) -> bool {
         cfg!(windows)
-            && matches!(program, "node" | "bun" | "uv" | "uvx")
+            && matches!(program, "node" | "bun" | "uv" | "curl")
             && extra.is_empty()
             && self
                 .tools
@@ -82,8 +82,7 @@ impl Catalog {
         let needs_bun = managed
             && chain.program == "node"
             && (diagnostic.is_some() || chain.steps.iter().any(|t| t.command == "npx"));
-        let engines =
-            crate::engines::Engines::prepare(self, managed && chain.program == "bun", needs_bun)?;
+        let engines = crate::engines::Engines::prepare()?;
         let file = if managed {
             engines.file(chain.program)?
         } else {
@@ -104,7 +103,8 @@ impl Catalog {
                     cmd.env(key, value);
                 }
             }
-            let extra = if i == 0 {
+            // A direct uvx call is a native spelling of uv tool run.
+            let extra = if i == 0 || target == "uvx" {
                 &[][..]
             } else {
                 step.alias_args.as_slice()

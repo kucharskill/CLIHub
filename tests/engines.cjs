@@ -40,7 +40,11 @@ console.log(JSON.stringify([process.execPath,...args]));
 try{
   const args=['-y','--prefer-online','test-package@latest'];
   const user=['--','a\nb','', 'a "b"', 'x&y'];
-  const uv=runtime('uv');
+  const uv=runtime('uv'),curl=runtime('curl');
+  fs.writeFileSync(path.join(curl,'libcurl-x64.dll'),'');
+  cfg.tools.node={command:'missing.exe',description:'override'};
+  fs.writeFileSync(config,JSON.stringify(cfg));
+  assert.doesNotMatch(call(),/override/);
   fs.copyFileSync(process.execPath,path.join(uv,'uvx.exe'));
   const bunExe=path.join(bun,'bun.exe');
   assert.equal(call('npm','--version'),'npm');
@@ -56,8 +60,6 @@ try{
     assert.deepEqual(actual[1].split(';').slice(0,3),[node,bun,uv]);
     assert.equal(actual[2],path.join(root,'cache','uv'));
   }
-  // The renamed Node fixture cannot parse uv's global --quiet option.
-  delete cfg.tools.uv.aliasArgs;
   fs.writeFileSync(config,JSON.stringify(cfg));
   fs.writeFileSync(path.join(cwd,'tool'),'console.log(JSON.stringify([process.execPath,...process.argv.slice(2)]))');
   assert.deepEqual(JSON.parse(call('uvx','example','--version')),[path.join(uv,'uv.exe'),'run','example','--version']);
@@ -67,7 +69,7 @@ try{
   cfg.tools.external={command:process.execPath,description:'native fixture',env:{Path:cwd.replaceAll('\\','/')+';'+env.PATH,URL_TEST:'https://example.org/a/b'}};
   fs.writeFileSync(config,JSON.stringify(cfg));
   const inherited=JSON.parse(call('external','-p','JSON.stringify(process.env.PATH.split(";"))'));
-  assert.deepEqual(inherited,[node,bun,uv,cwd,env.PATH]);
+  assert.deepEqual(inherited,[node,bun,uv,curl,cwd,env.PATH]);
   assert.equal(call('external','-p','process.env.URL_TEST'),'https://example.org/a/b');
   const pythonEnv="JSON.stringify(['INSTALL_DIR','PREFERENCE','INSTALL_BIN','NO_REGISTRY'].map(k=>process.env['UV_PYTHON_'+k]))";
   const expectedPython=[path.join(root,'runtimes','python'),'only-managed','false','true'];
@@ -93,6 +95,7 @@ try{
   cfg.tools.alternate={command:'bunx',args:['test-package@latest'],description:'fixture',version:{args:['-v']}};
   cfg.tools.forced={command:'bunx',args:['--bun','test-package@latest','sub'],description:'fixture'};
   fs.writeFileSync(config,JSON.stringify(cfg));
+  assert.match(call('example','--help'),/\[chub\] Catalog updated: .* UTC/);
   assert.match(call('example','--help'),/Version: 1\.2\.3[\s\S]+usage from bun/);
   assert.equal(call('example','--version'),'1.2.3');
   assert.deepEqual(JSON.parse(call('example',...user)),[bunExe,'--silent','test-package@1.2.3',...user]);

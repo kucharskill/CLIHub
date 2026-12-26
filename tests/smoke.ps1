@@ -9,7 +9,17 @@ $oldTemp, $oldTmp = $env:TEMP, $env:TMP
 try {
     $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Path "$stage/temp").FullName
     & "$root/install.ps1" -InstallDir $stage -Source $bin -NoPath
+    $portable = Join-Path $stage bare.exe
+    Copy-Item $exe $portable
+    $state = [IO.Directory]::CreateDirectory("$env:TEMP/bare").FullName
+    [IO.File]::WriteAllText("$state/update.lock",[DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+    $inventory = & $portable
+    $initial = Get-Content "$stage/bare.json" -Raw | ConvertFrom-Json -AsHashtable
+    Assert-Check ($initial.tools.Count -eq 0 -and $initial.updatePath -eq 'https://api.github.com/repos/kucharskill/CLIHub/releases/latest') 'Portable defaults'
+    Assert-Check (($inventory -match '^\[\d+\] bare ').Count -eq 8) 'Portable commands'
     $cfg = Get-Content $config -Raw | ConvertFrom-Json -AsHashtable
+    Assert-Check ($cfg.tools.Count -eq 0 -and $cfg.updatePath -like 'https://*/CLIHub/releases/latest') 'Private catalog starts empty'
+    $cfg.skill = @{slug='cli-hub'}
     $cfg.updatePath = "$stage/missing.exe"
     $cfg.tools.probe = @{command='node';args=@('-e','process.stdin.pipe(process.stdout);process.stderr.write(JSON.stringify([process.argv.slice(1),process.env.CHUB_TEST]));process.exitCode=17','--');env=@{CHUB_TEST='private-value'};description='Test';tags=@('test')}
     $cfg | ConvertTo-Json -Depth 10 | Set-Content $config -Encoding utf8NoBOM
@@ -28,6 +38,8 @@ try {
     Assert-Check ($list.Contains('CLI Hub skill (all commands)') -and $list.IndexOf('%TEMP%') -lt $list.IndexOf('Available commands') -and $list.Contains("chub --skill`n`nAvailable commands")) 'Global skill above the command list'
     & $exe --skill > "$stage/export.md"
     Assert-Check ($LASTEXITCODE -eq 0 -and (Get-Content "$stage/export.md" -Raw).TrimEnd() -ceq $md.TrimEnd()) 'Exported skill'
+    $date = '[chub] Catalog updated: ' + (Get-Item $config).LastWriteTimeUtc.ToString('yyyy-MM-dd HH:mm:ss') + ' UTC'
+    Assert-Check ($list.Contains($date) -and $md.Contains($date)) 'JSON timestamp'
     $version = $lines[0]
     Assert-Check ($version -match '^chub \S+$' -and ($md -split "`n") -contains $version) 'Matching launcher version'
     if ($env:CHUB_VERSION) { Assert-Check ($version -eq "chub $env:CHUB_VERSION") 'Unexpected release version' }
@@ -38,11 +50,13 @@ try {
     $stamp = [regex]::Match($md, '(?m)^Skill updated \(UTC\): \d{4}-\d\d-\d\d \d\d:\d\d:\d\d$').Value
     Assert-Check ($stamp -and $list.Contains($stamp) -and $list.IndexOf('AI agents') -gt 0 -and $list.IndexOf('AI agents') -lt $list.IndexOf('Available commands')) 'Agent catalog heading'
     Assert-Check ($md.Contains('AI agents') -and $md.Contains('AGENTS.md') -and $md.Contains('without arguments') -and !$md.Contains('CLI-HUB maintainer')) 'Standard skill'
-    Assert-Check ($md.Contains('## video') -and !$md.Contains('private-value')) 'Skill'
-    Assert-Check ($list.Contains('[8] chub bunx ') -and $list.Contains('[7] chub ffmpeg ')) 'Bundled aliases'
+    Assert-Check ($md.Contains('## network') -and !$md.Contains('private-value')) 'Skill'
+    Assert-Check ($list.Contains('[8] chub bunx ') -and $list.Contains('[7] chub curl ')) 'Bundled aliases'
+    Assert-Check ((Test-Path "$env:TEMP/chub/update.lock") -and !(Test-Path "$stage/chub.lock")) 'Temporary lock'
     $env:CHUB_TEST_EXE = $exe
     node "$PSScriptRoot/engines.cjs"
     Assert-Check ($LASTEXITCODE -eq 0) 'Private runtime checks'
+    & $exe node --version
     $t = (Get-Item $path).LastWriteTimeUtc
     & $exe node --version
     Assert-Check ($LASTEXITCODE -eq 0 -and (Get-Item $path).LastWriteTimeUtc -eq $t) 'Unchanged skill'

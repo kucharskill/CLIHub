@@ -9,6 +9,7 @@ const exe = process.env.CHUB_TEST_EXE;
 const cwd = path.dirname(exe);
 const config = path.join(cwd, 'chub.json');
 const env = {...process.env, TEMP: cwd, TMP: cwd};
+require('./runtime-fixture.cjs')(cwd);
 const log = path.join(cwd, 'calls');
 function run(args, status=0) {
   const r = spawnSync(exe, args, {cwd, env, encoding:'utf8', timeout:25000});
@@ -91,9 +92,9 @@ else console.log('run');
   const result=run(['--refresh']);
   assert.match(result.stdout,/\] chub a \[\] fixture/);
   assert.match(md(),/`chub a` fixture/);
-  assert.deepEqual(result.stderr.trimEnd().split(/\r?\n/),[
-    '[1/2] a','  Checking version...','  Version check failed','  Reading help...',
-    '[2/2] b','  Checking version...','Refresh complete.'
+  assert.deepEqual(result.stderr.trimEnd().split(/\r?\n/).slice(0,6),[
+    '[1/10] a','  Checking version...','  Version check failed','  Reading help...',
+    '[2/10] b','  Checking version...'
   ]);
   assert.equal(result.stdout,run([]).stdout);
   assert(read().tools.a.error);
@@ -205,8 +206,8 @@ else console.log('run');
   assert.equal(isolated(['pick']).stdout.trim(),'fallback');
   const script=path.join(dir,'sample.js');
   cfg.tools={
-    node:{...local,command:'node'},
-    runner:{command:'node',args:['{commandDir}/sample.js','base'],description:'Runner',env:{TEST_FLAG:'base'}},
+    testnode:{...local,command:'testnode'},
+    runner:{command:'testnode',args:['{commandDir}/sample.js','base'],description:'Runner',env:{TEST_FLAG:'base'}},
     item:{command:'runner',args:['fixed'],description:'Item',env:{TEST_FLAG:'item'}},
     a:{command:'b',description:'Cycle A'},b:{command:'a',description:'Cycle B'}
   };
@@ -216,7 +217,7 @@ else console.log('run');
   assert.match(isolated(['--skill']).stdout,/Command "runner" not found/);
   assert.match(isolated(['a']).stderr,/Circular command reference/);
   assert.match(isolated([]).stdout,/b .*Currently unavailable. Circular command reference/);
-  fs.copyFileSync(process.execPath,path.join(dir,'node.exe'));
+  fs.copyFileSync(process.execPath,path.join(dir,'testnode.exe'));
   assert.doesNotMatch(isolated([]).stdout,/item .*Currently unavailable/);
   assert.match(isolated(['item']).stderr,/MODULE_NOT_FOUND/);
   fs.writeFileSync(script,'console.log(JSON.stringify([process.env.TEST_FLAG,...process.argv.slice(2)]));process.exitCode=17');

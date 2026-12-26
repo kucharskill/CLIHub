@@ -7,7 +7,11 @@ const exe = process.env.CHUB_TEST_EXE;
 const cwd = path.dirname(exe);
 const config = path.join(cwd, 'chub.json');
 const tool = (command, args) => ({command, args, description: 'fixture'});
-const npx = path.join(cwd, 'npx-cli.js');
+const runtime=require('./runtime-fixture.cjs')(process.env.TEMP);
+const scripts=path.join(runtime,'node_modules','npm','bin');
+const npx=path.join(scripts,'npx-cli.js');
+process.env.PATH=runtime+path.delimiter+process.env.PATH;
+process.env.FIXTURE_ROOT=cwd;
 const spec = '@fixture/cli@latest';
 const input = Buffer.from([0, 10, 255, 13]);
 const values = ['\necho 123;\n', 'x\r\ny', '', 'a "b" & | %TEMP% ż', 'end\\'];
@@ -25,23 +29,24 @@ const bins = ['wrong', 'chosen', 'later', 'local'].map((id,i) => {
     id==='local' ? 'process.exit(45)' : 'process.exit(99)');
   return path.join(modules, '.bin');
 });
-fs.writeFileSync(path.join(cwd,'npm-cli.js'), `
-  require("node:fs").appendFileSync(require("node:path").join(__dirname,"views"),"x");
+fs.writeFileSync(path.join(scripts,'npm-cli.js'), `
+  if(process.argv[2]==="--version"){console.log("1.0.0");process.exit(0)}
+  require("node:fs").appendFileSync(require("node:path").join(process.env.FIXTURE_ROOT,"views"),"x");
   if(process.env.TEST_OFFLINE)process.exit(1);
-  if(process.env.TEST_NEW)while(!require("node:fs").existsSync(require("node:path").join(__dirname,"release")))Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,25);
+  if(process.env.TEST_NEW)while(!require("node:fs").existsSync(require("node:path").join(process.env.FIXTURE_ROOT,"release")))Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,25);
   console.log(JSON.stringify(process.env.TEST_NEW ? ['2.0.0'] : '1.0.0', null, 2));
 `);
 fs.writeFileSync(npx, [
   'const args = process.argv.slice(2);',
   'if (!args.includes("-c")) { process.stdout.write(JSON.stringify(args)); process.exit(0) }',
   'require("node:assert/strict").deepEqual(args.slice(0,-2), ["--loglevel=warn","-y","--prefer-offline",process.env.TEST_NEW ? "--package=@fixture/cli@2.0.0" : "--package=@fixture/cli@1.0.0"]);',
-  'require("node:fs").appendFileSync(require("node:path").join(__dirname,"preparations"),"x");',
+  'require("node:fs").appendFileSync(require("node:path").join(process.env.FIXTURE_ROOT,"preparations"),"x");',
   'console.log((process.env.TEST_LOCAL ? '+JSON.stringify(bins[3])+' : args.includes("--package=@fixture/cli@2.0.0") ? '+JSON.stringify(bins[2])+' : ' + JSON.stringify(bins.join(path.delimiter)) + ')' + '+ ";" + process.env.PATH);'
 ].join('\n'));
 const flags = ['-y','--prefer-online',spec];
 const tools = {
-  npx: {...tool('node',[npx]), aliasArgs:['--loglevel=warn']},
-  internal: {...tool('npx',[...flags,'fixed']),help:{text:'Sample help'},version:'1.2.3'},
+  // Exercise the non-managed npx fallback with an explicit search path.
+  internal: {...tool('npx',[...flags,'fixed']),searchPath:[runtime],help:{text:'Sample help'},version:'1.2.3'},
   nested: tool('internal',['next'])
 };
 const dir = path.join(process.env.TEMP,'chub','runtime');
@@ -202,7 +207,7 @@ Promise.all(Array.from({length:5},concurrent)).then(()=>{
   for (const bin of [bins[1],bins[2]])
     fs.writeFileSync(path.join(bin,'..','@fixture','cli','entry.cjs'),script);
   for (const id of ['one','two'])
-    tools[id]={...tool('npx',[...flags,id]),version:{args:['-v']},help:['-h']};
+    tools[id]={...tool('npx',[...flags,id]),searchPath:[runtime],version:{args:['-v']},help:['-h']};
   fs.writeFileSync(config,JSON.stringify({updatePath:'',logging:false,tools}));
   fs.unlinkSync(record);
   const diagnostics=()=>fs.readFileSync(calls,'utf8');

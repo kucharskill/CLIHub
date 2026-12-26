@@ -1,5 +1,7 @@
+mod builtin;
 mod catalog;
 mod engines;
+mod http;
 mod launcher;
 use catalog::{Catalog, Tool, ToolText, valid_slug};
 use std::{
@@ -134,16 +136,17 @@ fn launch() -> Result<i32> {
     let first = args.next().unwrap_or_default();
     let name = first.to_str().ok_or("Invalid command name")?;
     let file = exe.with_extension("json");
-    let input = fs::File::open(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let input = builtin::open(&file)?;
     let date = jiff::Timestamp::try_from(input.metadata()?.modified()?)?;
-    let data: Catalog = serde_json::from_reader(input)?;
+    let mut data: Catalog = serde_json::from_reader(input)?;
     if name == "--internal-update" {
-        if data.update_path.is_null() {
+        if update::github(&data.update_path) {
             update::remote(&exe)?;
         }
         return Ok(0);
     }
 
+    builtin::register(&mut data);
     let default_slug = launcher
         .to_ascii_lowercase()
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -219,11 +222,12 @@ fn launch() -> Result<i32> {
                 }
                 writeln!(
                     output(),
-                    "{launcher} {VERSION}\n{INTRO}\n\
+                    "{launcher} {VERSION}\n{}\n{INTRO}\n\
                      \nCLI Hub skill (all commands)\n\
                      Skill updated (UTC): {date}\n\
                      Keep your installed skill up to date. When the timestamp changes, copy this file: %TEMP%\\{launcher}\\skills\\SKILL.md\n\
                      To read or save the skill without accessing that path, run {launcher} --skill\n\n{}",
+                    registry.catalog_stamp(),
                     list.trim_end_matches('\n')
                 )?;
             }

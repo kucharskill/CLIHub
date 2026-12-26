@@ -24,9 +24,9 @@ const DAY: i64 = 86400;
 #[serde(deny_unknown_fields)]
 pub struct Probe {
     #[serde(skip_serializing_if = "Option::is_none")]
-    command: Option<String>,
+    pub(crate) command: Option<String>,
     #[serde(deserialize_with = "nonempty")]
-    args: Vec<String>,
+    pub(crate) args: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -39,8 +39,8 @@ pub enum Version {
 #[derive(Serialize, Deserialize)]
 pub struct VersionProbe {
     #[serde(flatten)]
-    probe: Probe,
-    pattern: Option<String>,
+    pub(crate) probe: Probe,
+    pub(crate) pattern: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -268,6 +268,14 @@ impl<'a> Registry<'a> {
         )
     }
 
+    pub fn catalog_stamp(&self) -> String {
+        format!(
+            "[{}] Catalog updated: {} UTC",
+            crate::exe_name(),
+            self.date.strftime("%Y-%m-%d %H:%M:%S")
+        )
+    }
+
     pub fn render(&self) -> (Cache, String, String, String, Result<()>) {
         let snapshot = self.snapshot().ok();
         let (cache, _guard) = snapshot.unzip();
@@ -282,7 +290,9 @@ impl<'a> Registry<'a> {
         dirty: bool,
     ) -> (String, String, String, Result<()>) {
         const STAMP: &str = "{{skill_updated}}";
-        let (list, template) = self.data.render(self.slug, STAMP, cache);
+        let (list, template) = self
+            .data
+            .render(self.slug, STAMP, &self.catalog_stamp(), cache);
         // Include template and local-mode changes even when the registry is untouched.
         let fingerprint = hash(template.as_bytes());
         let changed = cache.skill_hash.as_ref() != Some(&fingerprint) || cache.updated.is_none();
@@ -549,9 +559,10 @@ impl<'a> Registry<'a> {
         let mut out = crate::output();
         writeln!(
             out,
-            "\nAgent guidance (examples only, not exhaustive)\nUsage: {} [ARGS...]\n{}",
+            "\nAgent guidance (examples only, not exhaustive)\nUsage: {} [ARGS...]\n{}\n{}",
             text.command,
-            text.render(&t.description)
+            text.render(&t.description),
+            self.catalog_stamp()
         )?;
         if !t.skill.is_empty() {
             writeln!(out, "{}", text.render(&t.skill))?;

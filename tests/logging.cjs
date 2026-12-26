@@ -8,6 +8,7 @@ const exe = process.env.CHUB_TEST_EXE;
 const cwd = path.dirname(exe);
 const root = path.join(cwd, 'diagnostics');
 fs.mkdirSync(root);
+require('./runtime-fixture.cjs')(root);
 const env = { ...process.env, TEMP:root, TMP:root, TMPDIR:root, CHUB_INHERITED:'inherited', CHUB_OVERRIDE:'old', CHUB_TEST_SECRET:'never-write-env' };
 const options = {cwd, env, timeout:8000, maxBuffer:4*1024*1024};
 const folder = name => path.join(root,'chub','logs',name);
