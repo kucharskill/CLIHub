@@ -34,9 +34,7 @@ fn drain(
         if let Some(out) = &mut mirror
             && let Err(e) = out.write_all(&buf[..n]).and_then(|_| out.flush())
         {
-            if e.kind() != io::ErrorKind::BrokenPipe
-                && !(cfg!(windows) && matches!(e.raw_os_error(), Some(109 | 232)))
-            {
+            if !crate::closed_pipe(&e) {
                 return Err(e);
             }
             if let Some(log) = &log {

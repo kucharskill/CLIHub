@@ -32,10 +32,11 @@ if(mode==='echo'){
  process.stdin.pipe(process.stdout);
  process.stderr.write('diagnostic\n');
  process.exitCode=17;
-}else if(mode==='pipe'){
- process.stdout.on('error',()=>process.exit(17));
- process.stdout.write('first\n');
- process.stdin.once('data',()=>process.stdout.write('second\n',()=>process.exit(17)));
+}else if(mode==='pipe'||mode==='errpipe'){
+ const out=mode==='pipe'?process.stdout:process.stderr;
+ out.on('error',()=>process.exit(17));
+ out.write('first\n');
+ process.stdin.once('data',()=>out.write('second\n',()=>process.exit(17)));
 }else if(mode==='version')console.log('1.0');
 else if(mode==='help')console.log('usage');
 else console.log('done');
@@ -81,19 +82,28 @@ async function test(){
       assert.equal(content,input[0]===0?'':input[0]===65 && input.length<100?'[redacted]':input.subarray(0,262144).toString());
     }
   }
-  const early=spawn(exe,['echo','pipe'],options);
-  const closed=once(early,'close');
-  let errors='';
-  early.stderr.on('data',chunk=>{errors+=chunk});
-  assert.equal(String((await once(early.stdout,'data'))[0]),'first\n');
-  early.stdout.destroy();
-  await once(early.stdout,'close');
-  early.stdin.end('continue');
-  assert.equal((await closed)[0],17,errors);
-  assert.equal(errors,'');
-  const rows=logs('echo').find(x=>x[0].pid===early.pid);
-  assert(rows.some(x=>x.event==='pipe_closed' && x.stream==='stdout'));
-  assert.equal(rows.at(-1).code,17);
+  cfg.tools.pipehelp={...tool,args:['fixture.cjs','pipe']};
+  save();
+  for(const [args,stream] of [
+    [['echo','pipe'],'stdout'],
+    [['echo','errpipe'],'stderr'],
+    [['pipehelp','--help'],'stdout'],
+  ]){
+    const early=spawn(exe,args,options);
+    const closed=once(early,'close');
+    let other='';
+    early[stream==='stdout'?'stderr':'stdout'].on('data',chunk=>{other+=chunk});
+    const reader=early[stream];
+    assert.equal(String((await once(reader,'data'))[0]),'first\n');
+    reader.destroy();
+    await once(reader,'close');
+    early.stdin.end('continue');
+    assert.equal((await closed)[0],17,other);
+    assert.equal(other,'');
+    const rows=logs(args[0]).find(x=>x[0].pid===early.pid);
+    assert(rows.some(x=>x.event==='pipe_closed' && x.stream===stream));
+    assert.equal(rows.at(-1).code,17);
+  }
   assert.equal(spawnSync(exe,['--skill'],options).status,0);
   assert.equal(spawnSync(exe,['missing'],options).status,1);
   assert.deepEqual(logs('_chub').map(x=>x[0].kind).sort(),['catalog','unknown']);

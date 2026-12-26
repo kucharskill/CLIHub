@@ -481,7 +481,7 @@ impl<'a> Registry<'a> {
             }
             _ => return Ok(()),
         };
-        let mut out = std::io::stdout().lock();
+        let mut out = crate::output();
         writeln!(out, "Tool: {name}")?;
         if let Some(v) = version {
             writeln!(out, "Version: {v}")?;
@@ -513,12 +513,12 @@ impl<'a> Registry<'a> {
         self.update_header(name, t, entry, text.version)?;
         let result = match &t.help {
             Some(Help::Fixed { text: help }) => {
-                writeln!(std::io::stdout(), "{}", text.render(help))?;
+                writeln!(crate::output(), "{}", text.render(help))?;
                 Ok(0)
             }
             Some(_) if entry.prepared.is_some() && entry.help.is_some() => {
                 writeln!(
-                    std::io::stdout(),
+                    crate::output(),
                     "{}",
                     text.render(entry.help.as_deref().unwrap())
                 )?;
@@ -532,13 +532,13 @@ impl<'a> Registry<'a> {
                     if out.stdout.len() > probe::LIMIT || out.stderr.len() > probe::LIMIT {
                         return Err("Configured help exceeded 64 KiB per stream".into());
                     }
-                    let mut stdout = std::io::stdout().lock();
+                    let mut stdout = crate::output();
                     writeln!(
                         stdout,
                         "{}",
                         text.render(&String::from_utf8_lossy(&out.stdout))
                     )?;
-                    std::io::stderr().write_all(&out.stderr)?;
+                    crate::DisplayStream(Some(std::io::stderr())).write_all(&out.stderr)?;
                     Ok(out.code)
                 })
             }
@@ -546,7 +546,7 @@ impl<'a> Registry<'a> {
                 .run(self.data, name, &["--help"], "help")
                 .map(|out| out.code),
         };
-        let mut out = std::io::stdout().lock();
+        let mut out = crate::output();
         writeln!(
             out,
             "\nAgent guidance (examples only, not exhaustive)\nUsage: {} [ARGS...]\n{}",
@@ -587,7 +587,7 @@ impl<'a> Registry<'a> {
         if version_request {
             match &t.version {
                 Some(Version::Fixed(value)) => {
-                    writeln!(std::io::stdout(), "{value}")?;
+                    writeln!(crate::output(), "{value}")?;
                     return Ok(0);
                 }
                 Some(Version::Dynamic(v)) if v.probe.command.is_some() => {

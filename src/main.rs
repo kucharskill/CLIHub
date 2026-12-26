@@ -17,6 +17,42 @@ mod runtime_cache;
 mod update;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn closed_pipe(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::BrokenPipe
+        || (cfg!(windows) && matches!(error.raw_os_error(), Some(109 | 232)))
+}
+
+// Only for launcher-generated output. A closed reader must not replace a
+// tool's exit status, even when the launcher appends guidance after the tool.
+struct DisplayStream<W>(Option<W>);
+
+impl<W: Write> Write for DisplayStream<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if let Some(out) = &mut self.0 {
+            match out.write(buf) {
+                Err(e) if closed_pipe(&e) => self.0 = None,
+                result => return result,
+            }
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if let Some(out) = &mut self.0 {
+            match out.flush() {
+                Err(e) if closed_pipe(&e) => self.0 = None,
+                result => return result,
+            }
+        }
+        Ok(())
+    }
+}
+
+fn output() -> impl Write {
+    DisplayStream(Some(std::io::stdout().lock()))
+}
+
 fn exe_name() -> &'static str {
     static NAME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         env::current_exe()
@@ -181,19 +217,20 @@ fn launch() -> Result<i32> {
                 if updating {
                     let _ = writeln!(std::io::stderr(), "Refresh complete.");
                 }
-                println!(
+                writeln!(
+                    output(),
                     "{launcher} {VERSION}\n{INTRO}\n\
                      \nCLI Hub skill (all commands)\n\
                      Skill updated (UTC): {date}\n\
                      Keep your installed skill up to date. When the timestamp changes, copy this file: %TEMP%\\{launcher}\\skills\\SKILL.md\n\
                      To read or save the skill without accessing that path, run {launcher} --skill\n\n{}",
                     list.trim_end_matches('\n')
-                );
+                )?;
             }
-            "--skill" => print!("{md}"),
+            "--skill" => write!(output(), "{md}")?,
             "--skill-path" => {
                 saved?;
-                println!("{}", path.display());
+                writeln!(output(), "{}", path.display())?;
             }
             _ => {
                 return Err(
@@ -213,7 +250,7 @@ fn main() {
     match launch() {
         Ok(code) => process::exit(code),
         Err(e) => {
-            eprintln!("{}: {e}", exe_name());
+            let _ = writeln!(std::io::stderr(), "{}: {e}", exe_name());
             process::exit(1)
         }
     }
