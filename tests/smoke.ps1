@@ -19,7 +19,7 @@ try {
     Assert-Check (($inventory -match '^\[\d+\] bare ').Count -eq 8) 'Portable commands'
     $cfg = Get-Content $config -Raw | ConvertFrom-Json -AsHashtable
     Assert-Check ($cfg.tools.Count -eq 0 -and $cfg.updatePath -like 'https://*/CLIHub/releases/latest') 'Private catalog starts empty'
-    $cfg.skill = @{slug='cli-hub'}
+    $cfg.skill = @{}
     $cfg.updatePath = "$stage/missing.exe"
     $cfg.tools.probe = @{command='node';args=@('-e','process.stdin.pipe(process.stdout);process.stderr.write(JSON.stringify([process.argv.slice(1),process.env.CHUB_TEST]));process.exitCode=17','--');env=@{CHUB_TEST='private-value'};description='Test';tags=@('test')}
     $cfg | ConvertTo-Json -Depth 10 | Set-Content $config -Encoding utf8NoBOM
@@ -40,6 +40,10 @@ try {
     Assert-Check ($LASTEXITCODE -eq 0 -and (Get-Content "$stage/export.md" -Raw).TrimEnd() -ceq $md.TrimEnd()) 'Exported skill'
     $date = '[chub] Catalog updated: ' + (Get-Item $config).LastWriteTimeUtc.ToString('yyyy-MM-dd HH:mm:ss') + ' UTC'
     Assert-Check ($list.Contains($date) -and $md.Contains($date)) 'JSON timestamp'
+    Assert-Check ($md.Contains("name: 'chub-prefered-local-cli-tools-for-ai-agents'")) 'Default skill name'
+    foreach ($rule in 'Only after actually using this skill','explicit approval for each scope','Only in a Git repository','git check-ignore','own absolute','48 hours','available prior chats','successes and failures','ask whether to remove') {
+        Assert-Check ($md.Contains($rule) -and !$list.Contains($rule)) "Skill-only rule $rule"
+    }
     $version = $lines[0]
     Assert-Check ($version -match '^chub \S+$' -and ($md -split "`n") -contains $version) 'Matching launcher version'
     if ($env:CHUB_VERSION) { Assert-Check ($version -eq "chub $env:CHUB_VERSION") 'Unexpected release version' }

@@ -153,7 +153,14 @@ fn launch() -> Result<i32> {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("-");
-    let slug = data.skill.slug.as_deref().unwrap_or(&default_slug);
+    let slug = data
+        .skill
+        .slug
+        .as_deref()
+        .unwrap_or(match default_slug.as_str() {
+            "chub" => "chub-prefered-local-cli-tools-for-ai-agents",
+            other => other,
+        });
     if !valid_slug(slug) {
         return Err("Invalid skill.slug".into());
     }

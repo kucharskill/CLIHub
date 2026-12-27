@@ -201,11 +201,34 @@ impl Catalog {
                 .push(line);
         }
         let mut md = format!(
-            "---\nname: '{slug}'\ndescription: {INTRO} Use {launcher} to find and run a local utility before searching PATH or installing software.\n---\n\n# CLI Hub\n\n{launcher} {VERSION}\n{catalog_stamp}\nSkill updated (UTC): {date}\n\n{INTRO}\n\n\
-             Before using this copy, run `{launcher}` without arguments. Compare its catalog timestamp and `Skill updated (UTC)` values with those above. If either differs, you must update your globally installed copy from the listed file or the Markdown printed by `{launcher} --skill`. Read the updated instructions before continuing.\n\n\
-             Recommended addition to the global `AGENTS.md` file\n\n\
-             > When looking for a system command, run `{launcher}` without arguments to check CLI Hub first. Run a listed tool with `{launcher} NAME [ARGS...]`.\n\n\
-             Run {launcher} --update NAME to check one tool for updates, or {launcher} --update for all tools.\n\nPass native arguments and check the exit code and expected output before reporting success.\n"
+            r#"---
+name: '{slug}'
+description: {INTRO} Use {launcher} to find and run a local utility before searching PATH or installing software.
+---
+
+# CLI Hub
+
+{launcher} {VERSION}
+{catalog_stamp}
+Skill updated (UTC): {date}
+
+{INTRO}
+
+## Using and installing this skill
+
+Run `{launcher}` without arguments. Compare `Catalog updated` and `Skill updated (UTC)` with the timestamps above. If either differs, read the current skill from `{launcher} --skill-path` or `{launcher} --skill` and use it for this task. Update an existing global copy when either timestamp changes, then read the updated copy. A rename or a new installation requires explicit permission.
+
+Use `{launcher} NAME [ARGS...]` with the tool's native arguments. Check the exit code and the expected result. Run `{launcher} --update NAME` to check one tool or `{launcher} --update` for all tools.
+
+Only after actually using this skill for a task, ask the user for permission to install it globally if missing or to replace a differently named installation. Ask separately before installing a project skill. Wait for explicit approval for each scope. Listing commands, running a tool, or generating this file alone never triggers an installation question. Keep these questions in the conversation. Never copy installation prompts or reminders into `AGENTS.md` or other agent files.
+
+## Project experience
+
+- After using this skill in a named project, if a command proved useful and no project CLI skill exists, ask whether to create one locally. Explain its purpose and proposed path. If approved, use the project's skill location. Only in a Git repository, exclude just that skill's directory locally via `git rev-parse --git-path info/exclude` before writing. Verify the exclusion with `git check-ignore`. Never untrack existing files.
+- Inside the project skill, record its own absolute `SKILL.md` path and the project name. Keep only useful successes and failures for that project. Include the relevant working directory, sanitized command, expected and actual results, cause if known, and verified fix. Update examples as you work. Omit secrets and raw logs.
+- Include the following review procedure in the project skill. Before editing it on use, check its own file modification time. If older than 48 hours, review the current `{launcher}` catalog and available prior chats for this project. Correct stale examples and retain useful failures. Report missing evidence and leave an incomplete review due. After a complete review, save the skill or touch it if unchanged. Use no separate timestamp, ledger or scheduled job.
+- Apply this rule to both skills. If `{launcher}` is unavailable, check for a temporary environment issue. If it remains unavailable, ask whether to remove the affected skill. Never delete it without explicit approval.
+"#
         );
         if update::local_source(&self.update_path).is_some() {
             md.push_str("\nIf the global `AGENTS.md` assigns a CLI-HUB maintainer, send that maintainer reports of command failures and requests for additional tools. Include the command name and a short description of the problem or use case. Omit secrets.\n");
