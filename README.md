@@ -1,13 +1,100 @@
 # CLI Hub
 
-Run local command-line programs through a single Windows x64 executable. Install the latest release in PowerShell and list the registered commands.
+**One command. Your tools. Automatically maintained.**
+
+CLI Hub gives developers and AI agents one command on Windows x64 to run their preferred tools. Put `chub.exe` on your `PATH` and choose what goes in `chub.json`. CLI Hub manages private runtimes, checks for updates and periodically removes old files.
+
+## Get started
+
+Install the latest release in PowerShell, list the catalog and run Node.js.
 
 ```powershell
 irm https://raw.githubusercontent.com/kucharskill/CLIHub/main/install.ps1 | iex
 chub
+chub node --version
 ```
 
-Run `chub` without arguments to see the launcher version, skill timestamp and available commands. The eight built-in commands are `node`, `npm`, `npx`, `bun`, `bunx`, `uv`, `uvx` and `curl`. Try `chub node --version` or `chub curl --version`. The first tool call needs internet access. You can also put the release executable in a writable directory and run it directly. It creates a matching JSON file with the GitHub update URL and an empty `tools` object if the file is missing.
+Run `chub` without arguments to see the launcher version, skill timestamp and available commands. The eight built-in commands are `node`, `npm`, `npx`, `bun`, `bunx`, `uv`, `uvx` and `curl`. The first tool call needs internet access. You can also put the release executable in a writable directory and run it directly. It creates a matching JSON file with the GitHub update URL and an empty `tools` object if the file is missing.
+
+The last command prints the Node.js version, for example `v26.15.1`. Here is what CLI Hub manages for you.
+
+| Feature | How it works |
+|---|---|
+| Portable setup | Keep the executable and its JSON catalog together. CLI Hub can recreate the managed runtimes in your temporary directory. |
+| Fast repeat calls | Registered package commands reuse a resolved version and cached files. Your arguments follow the tool name as usual. |
+| Automatic updates | CLI Hub checks for launcher releases, runtime updates and changes to supported `@latest` entries on separate schedules. |
+| Automatic cleanup | After a successful weekly runtime check, CLI Hub runs cache maintenance and removes eligible old temporary files and logs. |
+| Agent support | Run `chub --skill` for a generated Markdown catalog. Run `chub NAME --help` for usage, tips and recent examples when logging is enabled. |
+
+## Example integrations
+
+Two built-in commands let you try tools immediately. From a Python project, run `chub uvx ruff check .` to list lint findings. Run `chub bunx prettier --check demo.js` to check formatting without rewriting the file.
+
+For frequently used tools, give each command a short name. The following examples use independent, optional packages. Choose the ones you trust and merge their entries into the `tools` object beside your existing commands. Each package has its own requirements, licenses and download behavior.
+
+| Task | Command | Expected result |
+|---|---|---|
+| Convert a video | `chub ffmpeg -i input.mp4 output.webm` | Creates a WebM video. |
+| Convert Markdown to Word | `chub pandoc input.md -o output.docx` | Creates a Word document. |
+| Select a PHP release | `chub php 8.5 -v` | Prints the selected PHP 8.5 version. |
+| Compile C++ for x64 | `chub msvc v143x64 cl main.cpp` | Builds `main.exe`. Requires applicable Microsoft licenses. |
+| Compare object files | `chub objdiff diff -1 target.o -2 base.o -o -` | Writes the comparison as JSON to stdout. |
+| Export a local Codex conversation | `chub codex-history <thread-id>` | Returns the path to a Markdown export. Replace the placeholder with a real thread ID. |
+
+<details>
+<summary>Show the six optional entries in a minimal chub.json</summary>
+
+```json
+{
+  "tools": {
+    "ffmpeg": {
+      "command": "bunx",
+      "args": ["--bun", "mcp-ffmpeg-runtime@latest", "ffmpeg"],
+      "description": "Convert audio and video."
+    },
+    "pandoc": {
+      "command": "bunx",
+      "args": ["--bun", "mcp-pandoc-runtime@latest", "pandoc"],
+      "description": "Convert documents."
+    },
+    "php": {
+      "command": "bunx",
+      "args": ["--bun", "php-cli-runtime@latest"],
+      "description": "Run PHP scripts."
+    },
+    "msvc": {
+      "command": "bunx",
+      "args": ["--bun", "msvc-runtime@latest"],
+      "description": "Build C and C++ programs."
+    },
+    "objdiff": {
+      "command": "bunx",
+      "args": ["--bun", "objdiff-runtime@latest"],
+      "description": "Compare object files."
+    },
+    "codex-history": {
+      "command": "bunx",
+      "args": ["--bun", "codex-history-export@latest"],
+      "description": "Export a local Codex conversation to Markdown."
+    }
+  }
+}
+```
+
+</details>
+
+Save the file and run `chub` again. For example, `chub ffmpeg -i input.mp4 output.webm` now supplies the package and the `ffmpeg` subcommand for you. The first call may download both a package and the program it launches.
+
+### First and repeated calls
+
+These elapsed times come from one Windows x64 machine with the private runtimes already installed and an empty CLI Hub package version cache. Each row measures a version query from PowerShell through process exit. The second column includes the initial lookup. The third is the median of the next five calls.
+
+| Command | First call | Repeat call |
+|---|---:|---:|
+| `chub codex-history --version` | 6,894 ms | 64 ms |
+| `chub msvc --versions` | 392 ms | 38 ms |
+
+Network speed and existing package caches affect the first call. These measurements exclude exporting a conversation or compiling a program.
 
 ## Private runtimes
 
@@ -16,6 +103,10 @@ Before launching any catalog command, CLI Hub prepares its private runtimes. Lis
 Each tool launch checks for `node.exe`, `npm-cli.js`, `npx-cli.js`, `bun.exe`, `uv.exe`, `uvx.exe`, `curl.exe` and `libcurl-x64.dll`. The modification time of `node.exe` sets one seven-day schedule for the entire set. When the check is due, CLI Hub checks all runtimes and resets the clock only after all checks succeed. A busy runtime or failed update keeps its working copy and leaves the check due. CLI Hub removes obsolete installations after a successful switch.
 
 Every launched command inherits the private runtime directories at the front of its `PATH` in Node.js, Bun, uv, curl order, followed by its configured or inherited entries. These changes and the npm, Bun and uv cache settings apply only to child processes. Package caches live under `%TEMP%\chub\cache`. On Windows Bun also uses `%LOCALAPPDATA%\bun-temp` for executable packages.
+
+### Weekly cleanup
+
+After a successful weekly check, CLI Hub runs npm cache verification and Bun and uv cache pruning. It also checks for idle npm execution environments and Bun temporary and transpiler files older than three days. It removes idle files older than 14 days from `%TEMP%\chub\temp` and applies a separate [log retention policy](#local-diagnostics). Tools that keep data elsewhere manage their own cleanup.
 
 ## Register a command
 
@@ -91,7 +182,7 @@ To run a separate diagnostic program, set `command` inside `version` or `help`. 
 
 Independent probes inherit the launcher's environment and use only their own arguments. Tool-specific environment overrides and fixed arguments stay with the tool. A user invocation with matching arguments still runs the original tool and does not supply the probe result.
 
-With the built-in aliases, entries using `npx -y --prefer-online PACKAGE@latest` or `bunx PACKAGE@latest` share a cached package version. CLI Hub queries npm for the exact version and passes it to `bun x` in your working directory. Commands and their configured version and help checks use the same routing. The standard npx options above are translated for Bun. Use direct `chub npx` for npm-specific flags.
+Registered entries using `npx -y --prefer-online PACKAGE@latest`, `bunx PACKAGE@latest` or `bunx --bun PACKAGE@latest` share a cached version for each package. CLI Hub queries npm for the exact version and passes it to `bun x` in your working directory. Commands and their configured version and help checks use the same routing. Choose `--bun` only for packages you have tested with Bun. Direct calls to `chub npx` and `chub bunx` use the package runner's own caching rules.
 
 After 10 minutes, the next use runs the cached version immediately and checks the npm `latest` tag in the background. If the tag changes, even to an earlier version, CLI Hub discards the cached version. The next use resolves the package again and may need network access. A failed check preserves the cached version. Run `chub` to see which checks failed. The warning clears after a successful check.
 
@@ -105,7 +196,9 @@ The start event records process IDs, working directory, executable, arguments an
 
 For redirected commands, the launcher forwards the streams and records up to 256 KiB of text per stream. It stops recording content when it detects binary data and continues counting bytes. Interactive calls and catalog requests record metadata only. If the log cannot be created, the command still runs.
 
-Logs can contain sensitive information. The launcher masks common credential fields and patterns, but cannot recognize every secret. Use a private temporary directory, disable logging before handling confidential input and remove old logs regularly. CLI Hub does not upload logs or schedule cleanup.
+Logs stay local and can contain sensitive information. The launcher masks common credential fields and patterns, but cannot recognize every secret. Use a private temporary directory and disable logging before handling confidential input.
+
+Weekly cleanup removes idle `.jsonl` files last modified more than 72 hours ago and empty command folders. Older logs can remain until the next successful weekly check. Once a log is removed, its examples disappear from command help.
 
 ## Updates
 
