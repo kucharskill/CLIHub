@@ -115,7 +115,9 @@ try {
     $devPath = & $dev --skill-path
     $devMd = Get-Content $devPath -Raw
     Assert-Check ($devPath -eq (Join-Path $env:TEMP 'dev/skills/SKILL.md') -and $devMd.Contains("name: 'dev'") -and $devMd.Contains('Try dev probe') -and $devMd.Contains('Use dev probe (test)')) 'Renamed skill'
-    Assert-Check ($devMd.Contains("For dev $($version.Substring(5)) [] {unknown}") -and $catalog.Contains('Use dev probe (test)')) 'Template fields'
+    $probeHelp = (& $dev probe --help) -join "`n"
+    Assert-Check ($probeHelp.Contains("For dev $($version.Substring(5)) [] {unknown}") -and $catalog.Contains('Use dev probe (test)')) 'Template fields'
+    Assert-Check (!$devMd.Contains('For dev ') -and $devMd.Contains('dev NAME --help')) 'Compact skill with on-demand help'
     Assert-Check ((Test-Path "$env:TEMP/dev/logs/_dev/*.jsonl") -and (Test-Path "$env:TEMP/dev/*/cache.json")) 'Renamed logs and cache'
     Assert-Check ((Get-Content $path -Raw).Contains("name: 'another-hub'")) 'Original skill intact'
     node "$PSScriptRoot/metadata.cjs"

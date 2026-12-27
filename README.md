@@ -124,7 +124,7 @@ Network speed and existing package caches affect the first call. These measureme
 ## Help and AI agents
 
 - Run `chub NAME --help` for help, usage tips and recent examples if [logging](#local-diagnostics) is enabled.
-- Run `chub --skill` to read the generated Markdown catalog or `chub --skill-path` to locate the file. Use `chub --skill > SKILL.md` to save a copy.
+- Run `chub --skill` for a compact Markdown catalog of commands grouped by category, with descriptions and optional tips. Use `chub --skill-path` to locate the file or `chub --skill > SKILL.md` to save a copy.
 - Run `chub` to compare the catalog and skill timestamps with your installed copy. Replace it when either timestamp changes. Review descriptions, tips and captured help before sharing.
 
 <details>
@@ -140,7 +140,7 @@ Add these fields to a tool that supports the indicated flags. Choose commands th
 }
 ```
 
-The first capture group extracts the version from standard output or error. Omit `pattern` for a plain numeric version. Keep help short because the skill includes it verbatim. For fixed values use `"version": "1.2.3"` and `"help": {"text": "Run the command with a file path."}`.
+The first capture group extracts the version from standard output or error. Omit `pattern` for a plain numeric version. Run `chub` to see versions and `chub NAME --help` for detailed help. For fixed values use `"version": "1.2.3"` and `"help": {"text": "Run the command with a file path."}`.
 
 Set a separate `command` and `args` inside `version` or `help` to run a different program for that check. Descriptions, tips and help support `{process.name}`, `{process.version}`, `{tool.name}`, `{tool.version}`, `{tool.command}`, `{tool.tags}` and `{skill.slug}`.
 

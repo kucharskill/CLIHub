@@ -174,20 +174,10 @@ impl Catalog {
                 "{gray}[{}] {command}{version} [{tags}] {description}{reset}\n",
                 self.tools.len() - i
             ));
-            let mut line = format!("- `{command}`{version} {description}");
+            let mut line = format!("- `{command}` {description}");
             if !t.skill.is_empty() {
                 line.push(' ');
                 line.push_str(&text.render(&t.skill));
-            }
-            let help = match &t.help {
-                Some(metadata::Help::Fixed { text }) => Some(text.as_str()),
-                _ => entry.and_then(|e| e.help.as_deref()),
-            };
-            if let Some(help) = help {
-                let help = text.render(help);
-                let fence = "`"
-                    .repeat(3.max(1 + help.split(|c| c != '`').map(str::len).max().unwrap_or(0)));
-                line.push_str(&format!("\n\n{fence}text\n{help}\n{fence}\n"));
             }
             groups
                 .entry(t.tags.first().map_or("Other", String::as_str))
@@ -197,7 +187,7 @@ impl Catalog {
         let mut md = format!(
             r#"---
 name: '{slug}'
-description: {INTRO} Use {launcher} to find and run a local utility before searching PATH or installing software.
+description: Discover preferred local CLI tools when choosing a utility, setting up project tooling, troubleshooting a missing or failing command, or considering installation. Reuse project-specific command examples. Skip routine calls to familiar tools.
 ---
 
 # CLI Hub
@@ -212,7 +202,7 @@ Skill updated (UTC): {date}
 
 On each use of this skill, run `{launcher}` without arguments. Compare `Catalog updated` and `Skill updated (UTC)` with the timestamps in the installed global copy. If either differs, update that copy from the file at `{launcher} --skill-path` or the Markdown from `{launcher} --skill`, then read it again. Routine updates do not require a new installation prompt.
 
-Use `{launcher} NAME [ARGS...]` with the tool's native arguments. Check the exit code and the expected result. Run `{launcher} --update NAME` to check one tool or `{launcher} --update` for all tools.
+Use `{launcher} NAME [ARGS...]` with the tool's native arguments. For usage details and available examples, run `{launcher} NAME --help` only for the tool you need. Check the exit code and the expected result. Run `{launcher} --update NAME` to check one tool or `{launcher} --update` for all tools.
 
 Ask about global installation only after the user explicitly asks you to read this skill, you have read it, and it is missing globally. Using the skill in a project alone never triggers that question. Ask separately before creating a project skill. Wait for explicit approval for each scope, including replacement of a differently named installation. Keep these questions in the conversation. Never copy installation prompts or reminders into `AGENTS.md` or other agent files.
 
