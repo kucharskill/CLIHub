@@ -41,7 +41,7 @@ try {
     $date = '[chub] Catalog updated: ' + (Get-Item $config).LastWriteTimeUtc.ToString('yyyy-MM-dd HH:mm:ss') + ' UTC'
     Assert-Check ($list.Contains($date) -and $md.Contains($date)) 'JSON timestamp'
     Assert-Check ($md.Contains("name: 'chub-prefered-local-cli-tools-for-ai-agents'")) 'Default skill name'
-    foreach ($rule in 'Only after actually using this skill','explicit approval for each scope','Only in a Git repository','git check-ignore','own absolute','48 hours','available prior chats','successes and failures','ask whether to remove') {
+    foreach ($rule in 'only after the user explicitly asks you to read this skill','you have read it, and it is missing globally','Routine updates do not require a new installation prompt','update it during use with new findings from this project','On each use in this project','explicit approval for each scope','Only in a Git repository','git check-ignore','own absolute','48 hours','available prior chats','successes and failures','ask whether to remove') {
         Assert-Check ($md.Contains($rule) -and !$list.Contains($rule)) "Skill-only rule $rule"
     }
     $version = $lines[0]
