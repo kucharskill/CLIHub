@@ -409,6 +409,22 @@ fn prune_files(dir: &Path, extension: Option<&str>, days: u64, recursive: bool) 
     }
 }
 
+fn prune_logs(root: &Path) {
+    if !private_dir(root) {
+        return;
+    }
+    let Ok(commands) = fs::read_dir(root) else {
+        return;
+    };
+    for command in commands.flatten() {
+        let dir = command.path();
+        if private_dir(&dir) {
+            prune_files(&dir, Some("jsonl"), CACHE_DAYS, false);
+            let _ = fs::remove_dir(dir);
+        }
+    }
+}
+
 // npm removes the entire environment. Skip it on any uncertainty about a descendant.
 fn removable_npx(dir: &Path) -> std::io::Result<bool> {
     let mut pending = vec![dir.to_owned()];
@@ -617,6 +633,7 @@ fn prepare_at(
             .filter(|parent| root.ends_with("runtimes") && private_dir(parent))
         {
             cleanup_caches(&parent.join("cache"), &files);
+            prune_logs(&parent.join("logs"));
             prune_files(&parent.join("temp"), None, 14, true);
         }
         if let Ok(handle) = idle(files[0].as_ref().unwrap()) {
@@ -804,6 +821,37 @@ mod tests {
         }
         #[cfg(windows)]
         assert!(dir.join("locked.pile").exists());
+        Ok(())
+    }
+    #[test]
+    fn log_cleanup_keeps_recent_busy_and_unrelated_files() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let logs = tmp.path().join("logs");
+        fs::create_dir_all(logs.join("tool"))?;
+        fs::create_dir_all(logs.join("_chub"))?;
+        for (name, seconds) in [
+            ("tool/recent.jsonl", 72 * 3600 - 60),
+            ("tool/busy.jsonl", 72 * 3600 + 1),
+            ("tool/old.txt", 72 * 3600 + 1),
+            ("_chub/old.jsonl", 72 * 3600 + 1),
+        ] {
+            let path = logs.join(name);
+            fs::write(&path, b"{}")?;
+            idle(&path)?.set_modified(SystemTime::now() - Duration::from_secs(seconds))?;
+        }
+        #[cfg(windows)]
+        let busy = fs::File::open(logs.join("tool/busy.jsonl"))?;
+        prune_logs(&logs);
+        assert!(!logs.join("_chub").exists());
+        assert!(logs.join("tool/recent.jsonl").exists());
+        assert!(logs.join("tool/old.txt").exists());
+        #[cfg(windows)]
+        {
+            assert!(logs.join("tool/busy.jsonl").exists());
+            drop(busy);
+            prune_logs(&logs);
+            assert!(!logs.join("tool/busy.jsonl").exists());
+        }
         Ok(())
     }
     #[test]
