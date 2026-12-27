@@ -92,6 +92,37 @@ pub struct Entry {
     help_checked: Option<i64>,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum UpdateError {
+    Legacy(String),
+    Failure {
+        name: String,
+        at: jiff::Timestamp,
+        reason: String,
+    },
+}
+
+impl UpdateError {
+    fn name(&self) -> &str {
+        match self {
+            Self::Legacy(name) | Self::Failure { name, .. } => name,
+        }
+    }
+
+    pub fn warning(&self) -> String {
+        let mut line = format!("WARNING: {} update check failed", self.name());
+        if let Self::Failure { at, reason, .. } = self {
+            line.push_str(&format!(
+                " ({reason}) at {} UTC",
+                at.strftime("%Y-%m-%d %H:%M:%S")
+            ));
+        }
+        line.push_str(". Immediate attention required.\n");
+        line
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 pub struct Cache {
     #[serde(
@@ -99,7 +130,7 @@ pub struct Cache {
         rename = "updateError",
         skip_serializing_if = "BTreeMap::is_empty"
     )]
-    pub update_errors: BTreeMap<String, String>,
+    pub update_errors: BTreeMap<String, UpdateError>,
     updated: Option<jiff::Timestamp>,
     skill_hash: Option<String>,
     pub tools: BTreeMap<String, Entry>,
@@ -245,7 +276,7 @@ impl<'a> Registry<'a> {
             .unwrap_or_default();
         cache
             .update_errors
-            .retain(|_, name| self.data.tools.contains_key(name));
+            .retain(|_, error| self.data.tools.contains_key(error.name()));
         cache.tools.retain(|n, e| {
             self.data
                 .tools
@@ -255,10 +286,17 @@ impl<'a> Registry<'a> {
         Ok((cache, guard))
     }
 
-    pub fn update_result(&self, name: &str, key: &str, failed: bool) -> Result<()> {
+    pub fn update_result(&self, name: &str, key: &str, failure: Option<String>) -> Result<()> {
         let (mut cache, _guard) = self.snapshot()?;
-        if failed {
-            cache.update_errors.insert(key.to_owned(), name.to_owned());
+        if let Some(reason) = failure {
+            cache.update_errors.insert(
+                key.to_owned(),
+                UpdateError::Failure {
+                    name: name.to_owned(),
+                    at: jiff::Timestamp::now(),
+                    reason,
+                },
+            );
         } else if cache.update_errors.remove(key).is_none() {
             return Ok(());
         }

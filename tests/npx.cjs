@@ -32,7 +32,7 @@ const bins = ['wrong', 'chosen', 'later', 'local'].map((id,i) => {
 fs.writeFileSync(path.join(scripts,'npm-cli.js'), `
   if(process.argv[2]==="--version"){console.log("1.0.0");process.exit(0)}
   require("node:fs").appendFileSync(require("node:path").join(process.env.FIXTURE_ROOT,"views"),"x");
-  if(process.env.TEST_OFFLINE)process.exit(1);
+  if(process.env.TEST_OFFLINE){console.error("npm error code EAI_AGAIN\\nprivate-registry-detail");process.exit(1)}
   if(process.env.TEST_NEW)while(!require("node:fs").existsSync(require("node:path").join(process.env.FIXTURE_ROOT,"release")))Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,25);
   console.log(JSON.stringify(process.env.TEST_NEW ? ['2.0.0'] : '1.0.0', null, 2));
 `);
@@ -100,15 +100,23 @@ const root = path.dirname(dir);
 const meta = path.join(root,fs.readdirSync(root).find(n=>/^[a-f0-9]{64}$/.test(n)),'cache.json');
 const read = () => JSON.parse(fs.readFileSync(meta));
 const key = '@fixture/cli';
-const warning = 'WARNING: Updates failed for internal. Immediate attention required.';
+const warning = 'WARNING: internal update check failed';
 const list = () => run([]).stdout.toString();
 assert(!list().includes(warning));
 expire();
 process.env.TEST_OFFLINE='1';
 assert.equal(run(['internal']).status,17);
-waitFor(()=>read().updateError?.[key]==='internal');
+waitFor(()=>read().updateError?.[key]?.name==='internal');
+const failure = read().updateError[key];
+assert.equal(failure.reason,'npm EAI_AGAIN, exit 1');
+assert(Number.isFinite(Date.parse(failure.at)));
+assert(!JSON.stringify(failure).includes('private-registry-detail'));
 assert(!fs.existsSync(attempt));
-assert(list().split('Available commands')[0].includes(warning));
+assert(list().split('Available commands')[0].includes(warning+' (npm EAI_AGAIN, exit 1) at '+failure.at.slice(0,19).replace('T',' ')+' UTC'));
+const legacy = read();
+legacy.updateError[key]='internal';
+fs.writeFileSync(meta,JSON.stringify(legacy));
+assert(list().includes(warning));
 assert.equal(run(['internal']).status,17);
 assert.equal(views(),4);
 assert.notEqual(run(['--update','internal']).status,0);

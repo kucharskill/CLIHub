@@ -6,7 +6,7 @@ use std::{
 };
 
 pub(super) const LIMIT: usize = 64 * 1024;
-const TIMEOUT: Duration = Duration::from_secs(15);
+pub(super) const TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct Output {
     pub code: i32,

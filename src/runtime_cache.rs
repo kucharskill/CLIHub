@@ -106,7 +106,11 @@ pub fn check(
         }
         Ok(())
     })();
-    registry.update_result(target, package, result.is_err())?;
+    registry.update_result(
+        target,
+        package,
+        result.as_ref().err().map(ToString::to_string),
+    )?;
     result
 }
 

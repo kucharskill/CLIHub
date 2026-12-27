@@ -127,7 +127,7 @@ fn latest(cmd: &Command, name: &str, live: bool) -> Result<String> {
             "--loglevel=warn",
             "--workspaces=false",
         ]);
-    let result: serde_json::Value = serde_json::from_str(&output(view, live)?)?;
+    let result: serde_json::Value = serde_json::from_str(&output(view, live, true)?)?;
     let version = match result.as_array().map(Vec::as_slice) {
         Some([v]) => v.as_str(),
         None => result.as_str(),
@@ -194,7 +194,7 @@ pub fn prepare(
                 "-c",
                 r#""%npm_node_execpath%" -p process.env.PATH"#,
             ]);
-            let full = output(npm, live)?;
+            let full = output(npm, live, false)?;
             if full.contains(['\r', '\n']) {
                 return Err("Unexpected npx PATH output".into());
             }
@@ -211,7 +211,29 @@ pub fn prepare(
         .env("PATH", crate::launcher::search_path(path.as_ref())?);
     Ok((node, prepared))
 }
-fn output(mut npm: Command, live: bool) -> Result<String> {
+// Never publish raw registry diagnostics (URLs, local paths or credentials).
+fn npm_failure(out: &probe::Output) -> String {
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for line in stderr.lines() {
+        let Some(code) = line
+            .strip_prefix("npm error code ")
+            .or_else(|| line.strip_prefix("npm ERR! code "))
+        else {
+            continue;
+        };
+        if code.starts_with('E')
+            && code.len() <= 48
+            && code
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return format!("npm {code}, exit {}", out.code);
+        }
+    }
+    format!("npm view exit {}", out.code)
+}
+
+fn output(mut npm: Command, live: bool, view: bool) -> Result<String> {
     let bytes = if live {
         let out = npm.stdin(Stdio::null()).stderr(Stdio::inherit()).output()?;
         if !out.status.success() {
@@ -219,7 +241,22 @@ fn output(mut npm: Command, live: bool) -> Result<String> {
         }
         out.stdout
     } else {
-        let out = probe::execute(npm, false, true, None)?;
+        let out = match probe::execute(npm, false, true, None) {
+            Err(e)
+                if view
+                    && e.downcast_ref::<std::io::Error>()
+                        .is_some_and(|io| io.kind() == std::io::ErrorKind::TimedOut) =>
+            {
+                return Err(format!("npm timeout after {}s", probe::TIMEOUT.as_secs()).into());
+            }
+            other => other?,
+        };
+        if view && out.code != 0 {
+            return Err(npm_failure(&out).into());
+        }
+        if view && out.stdout.len() > probe::LIMIT {
+            return Err("npm view output exceeded size limit".into());
+        }
         if out.code != 0 || out.stdout.len() > probe::LIMIT {
             return Err(format!(
                 "npx preparation failed: {}",

@@ -132,19 +132,13 @@ impl Catalog {
         let mut list = format!(
             "Available commands via {launcher} NAME [ARGS...] (e.g. {launcher} node --version)\nRun {launcher} NAME --help for usage, agent tips and recent successful and failed calls when available.\nRun {launcher} --update NAME to check one tool for updates, or {launcher} --update for all tools.\n\n",
         );
-        let failed = cache
-            .update_errors
-            .values()
-            .map(String::as_str)
-            .collect::<std::collections::BTreeSet<_>>();
-        if !failed.is_empty() {
-            list.insert_str(
-                0,
-                &format!(
-                    "WARNING: Updates failed for {}. Immediate attention required.\n\n",
-                    failed.into_iter().collect::<Vec<_>>().join(", ")
-                ),
-            );
+        if !cache.update_errors.is_empty() {
+            let mut warnings = String::new();
+            for error in cache.update_errors.values() {
+                warnings.push_str(&error.warning());
+            }
+            warnings.push('\n');
+            list.insert_str(0, &warnings);
         }
         let mut available = BTreeMap::new();
         let color = std::io::stdout().is_terminal()
