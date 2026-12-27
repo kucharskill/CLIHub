@@ -139,8 +139,8 @@ fn display_command(line: &str, launcher: &str) -> String {
     }
 }
 
-// Node's spec reporter writes failures to stdout. Never echo test data.
-fn node_failures(lines: std::str::Lines<'_>) -> Option<String> {
+// Only report recognized failures. Never echo arbitrary stdout from the log.
+fn stdout_report(lines: std::str::Lines<'_>) -> Option<String> {
     let mut report = String::new();
     for line in lines.filter(|s| s.contains("\"stdout\"")) {
         let row: Value = serde_json::from_str(line).ok()?;
@@ -148,6 +148,27 @@ fn node_failures(lines: std::str::Lines<'_>) -> Option<String> {
             report.push_str(row["text"].as_str()?);
         }
     }
+    Some(report)
+}
+
+fn ghidra_path_error(stderr: &str, lines: std::str::Lines<'_>) -> Option<String> {
+    if stderr
+        .lines()
+        .map(str::trim)
+        .any(|s| !s.is_empty() && !s.starts_with("WARNING:"))
+    {
+        return None;
+    }
+    let report = stdout_report(lines)?;
+    (report.contains("ghidra.")
+        && report.contains(
+            "java.lang.IllegalArgumentException: Path element starting with '.' is not permitted",
+        ))
+    .then(|| "Ghidra: Path element starting with '.' is not permitted.".to_owned())
+}
+
+fn node_failures(lines: std::str::Lines<'_>) -> Option<String> {
+    let report = stdout_report(lines)?;
     let count = report
         .lines()
         .rev()
@@ -200,10 +221,12 @@ fn read(path: &Path, name: &str) -> Option<Call> {
                     diagnostic.push_str(row["text"].as_str()?);
                 }
             }
-            if name == "node"
-                && diagnostic.trim().is_empty()
-                && let Some(summary) = node_failures(lines)
-            {
+            let summary = match name {
+                "node" if diagnostic.trim().is_empty() => node_failures(lines),
+                "bun" | "analyzeHeadless" => ghidra_path_error(&diagnostic, lines),
+                _ => None,
+            };
+            if let Some(summary) = summary {
                 diagnostic = summary;
             }
         }
@@ -282,6 +305,30 @@ pub fn write(name: &str, out: &mut impl Write) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{diagnostics, display_command};
+
+    #[test]
+    fn ghidra_path_error_replaces_only_warning_noise() {
+        let report = r#"{"event":"stdout","text":"private path\njava.lang.IllegalArgumentException: Path element "}
+{"event":"stdout","text":"starting with '.' is not permitted: private\n at ghidra.example"}"#;
+        let warnings = "WARNING: JVM noise\r\nWARNING: another warning\n";
+        let summary = super::ghidra_path_error(warnings, report.lines()).unwrap();
+        assert_eq!(
+            diagnostics(&summary),
+            ["Ghidra: Path element starting with '.' is not permitted."]
+        );
+        assert!(
+            super::ghidra_path_error("WARNING: JVM\nError: failed to load", report.lines())
+                .is_none()
+        );
+        assert!(
+            super::ghidra_path_error(warnings, report.replace("ghidra.", "other.").lines())
+                .is_none()
+        );
+        assert!(
+            super::ghidra_path_error(warnings, report.replace("not permitted", "allowed").lines())
+                .is_none()
+        );
+    }
 
     #[test]
     fn node_spec_reports_only_failed_count() {
