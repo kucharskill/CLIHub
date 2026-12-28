@@ -45,6 +45,7 @@ try {
     & $exe --agent-install $second
     $cfg = Get-Content $config -Raw | ConvertFrom-Json -AsHashtable
     Assert-Check ($cfg.agentFiles.Count -eq 2) 'Register multiple agents'
+    Assert-Check ($md.Contains('If a `chub` command fails') -and $md.Contains('CLI Hub maintainer') -and $md.Contains('Avoid duplicate reports and self-messages')) 'Command reporting guidance'
     $date = '[chub] Catalog updated: ' + (Get-Item $config).LastWriteTimeUtc.ToString('yyyy-MM-dd HH:mm:ss') + ' UTC'
     Assert-Check ((& $exe) -contains $date) 'JSON timestamp'
     $version = $lines[0]

@@ -23,6 +23,9 @@ fn section(data: &Catalog, cache: &Cache) -> String {
         text.push_str(&format!("### {group}\n{}\n", entries.join("\n")));
     }
     text.push_str("\nIf you repeatedly use commands in a project, ask the user whether to record them and keep them up to date in a local project skill. Wait for approval before doing so.\n");
+    text.push_str(&format!(
+        "\nIf a `{exe}` command fails or you need a new command, check for an assigned CLI Hub maintainer. If assigned, send them a brief asynchronous report with the source chat ID, command name and error or use case. Omit secrets and sensitive data. Avoid duplicate reports and self-messages. If messaging is unavailable, tell the user. Continue without waiting for a reply.\n"
+    ));
     text.push_str(END);
     text
 }
