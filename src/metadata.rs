@@ -131,8 +131,6 @@ pub struct Cache {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub update_errors: BTreeMap<String, UpdateError>,
-    updated: Option<jiff::Timestamp>,
-    skill_hash: Option<String>,
     pub tools: BTreeMap<String, Entry>,
 }
 
@@ -241,23 +239,19 @@ impl Entry {
 
 pub struct Registry<'a> {
     pub data: &'a Catalog,
-    pub slug: &'a str,
-    pub path: PathBuf,
     pub date: jiff::Timestamp,
     pub exe: &'a Path,
     root: PathBuf,
 }
 
 impl<'a> Registry<'a> {
-    pub fn new(data: &'a Catalog, exe: &'a Path, slug: &'a str, date: jiff::Timestamp) -> Self {
+    pub fn new(data: &'a Catalog, exe: &'a Path, date: jiff::Timestamp) -> Self {
         let dir = crate::engines::root();
         let root = dir.join(hash(
             exe.with_extension("json").as_os_str().as_encoded_bytes(),
         ));
         Self {
             data,
-            slug,
-            path: dir.join("skills").join("SKILL.md"),
             date,
             exe,
             root,
@@ -314,53 +308,8 @@ impl<'a> Registry<'a> {
         )
     }
 
-    pub fn render(&self) -> (Cache, String, String, String, Result<()>) {
-        let snapshot = self.snapshot().ok();
-        let (cache, _guard) = snapshot.unzip();
-        let mut cache = cache.unwrap_or_default();
-        let (date, list, md, saved) = self.publish_skill(&mut cache, false);
-        (cache, date, list, md, saved)
-    }
-
-    fn publish_skill(
-        &self,
-        cache: &mut Cache,
-        dirty: bool,
-    ) -> (String, String, String, Result<()>) {
-        const STAMP: &str = "{{skill_updated}}";
-        let (list, template) = self
-            .data
-            .render(self.slug, STAMP, &self.catalog_stamp(), cache);
-        // Include template and local-mode changes even when the registry is untouched.
-        let fingerprint = hash(template.as_bytes());
-        let changed = cache.skill_hash.as_ref() != Some(&fingerprint) || cache.updated.is_none();
-        if changed {
-            let now = jiff::Timestamp::now();
-            // Distinguish successive revisions even when rendered within one second.
-            cache.updated = Some(match cache.updated {
-                Some(prev) if prev.as_second() >= now.as_second() => {
-                    jiff::Timestamp::from_second(prev.as_second().saturating_add(1)).unwrap_or(now)
-                }
-                _ => now,
-            });
-            cache.skill_hash = Some(fingerprint);
-        }
-        let date = cache
-            .updated
-            .unwrap_or(self.date)
-            .strftime("%Y-%m-%d %H:%M:%S")
-            .to_string();
-        let md = template.replacen(STAMP, &date, 1);
-        let saved = (|| {
-            if dirty || changed {
-                save_atomic(
-                    &self.root.join("cache.json"),
-                    &serde_json::to_string(cache)?,
-                )?;
-            }
-            save_atomic(&self.path, &md)
-        })();
-        (date, list, md, saved)
+    pub fn cache(&self) -> Cache {
+        self.snapshot().map(|(cache, _)| cache).unwrap_or_default()
     }
 
     fn store(&self, name: &str, update: impl FnOnce(&mut Entry)) -> Result<bool> {
@@ -374,7 +323,10 @@ impl<'a> Registry<'a> {
         update(entry);
         entry.signature = signature(self.data, name, t);
         let pending = t.help_probe().is_some() && entry.help_due();
-        self.publish_skill(&mut cache, true).3?;
+        save_atomic(
+            &self.root.join("cache.json"),
+            &serde_json::to_string(&cache)?,
+        )?;
         Ok(pending)
     }
     fn start(&self, name: &str, help_only: bool) {
@@ -557,7 +509,7 @@ impl<'a> Registry<'a> {
         Ok(())
     }
     fn show_help(&self, name: &str, t: &Tool, entry: &Entry, plan: probe::Plan) -> Result<i32> {
-        let text = super::ToolText::new(t, name, self.slug, Some(entry));
+        let text = super::ToolText::new(t, name, Some(entry));
         self.update_header(name, t, entry, text.version)?;
         let result = match &t.help {
             Some(Help::Fixed { text: help }) => {

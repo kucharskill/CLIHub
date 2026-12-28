@@ -1,7 +1,7 @@
 use crate::{
-    INTRO, VERSION, exe_name,
+    VERSION, exe_name,
     launcher::{chain_error, search},
-    metadata, update,
+    metadata,
 };
 use serde::Deserialize;
 use std::{collections::BTreeMap, env, io::IsTerminal};
@@ -25,34 +25,15 @@ pub(crate) struct Tool {
     pub(crate) help: Option<metadata::Help>,
 }
 
-#[derive(Default, Deserialize)]
-pub(crate) struct Skill {
-    pub(crate) slug: Option<String>,
-}
-
 #[derive(Deserialize)]
 pub(crate) struct Catalog {
     #[serde(default)]
     pub(crate) logging: bool,
-    #[serde(default)]
-    pub(crate) skill: Skill,
+    #[serde(default, rename = "agentFiles")]
+    pub(crate) agent_files: Vec<std::path::PathBuf>,
     #[serde(rename = "updatePath", default)]
     pub(crate) update_path: serde_json::Value,
     pub(crate) tools: BTreeMap<String, Tool>,
-}
-
-pub(crate) fn valid_slug(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 64
-        && !s.starts_with('-')
-        && !s.ends_with('-')
-        && !s.contains("--")
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && !matches!(s, "con" | "prn" | "aux" | "nul")
-        && !(s.len() == 4
-            && (s.starts_with("com") || s.starts_with("lpt"))
-            && s.as_bytes()[3].is_ascii_digit())
 }
 
 // Only scan the original text. Inserted values are always literal.
@@ -76,19 +57,13 @@ fn render_text(text: &str, variables: &[(&str, &str)]) -> String {
 
 pub(crate) struct ToolText<'a> {
     pub(crate) name: &'a str,
-    pub(crate) slug: &'a str,
     pub(crate) version: Option<&'a str>,
     pub(crate) command: String,
     pub(crate) tags: String,
 }
 
 impl<'a> ToolText<'a> {
-    pub(crate) fn new(
-        tool: &'a Tool,
-        name: &'a str,
-        slug: &'a str,
-        entry: Option<&'a metadata::Entry>,
-    ) -> Self {
+    pub(crate) fn new(tool: &'a Tool, name: &'a str, entry: Option<&'a metadata::Entry>) -> Self {
         let version = match &tool.version {
             Some(metadata::Version::Fixed(v)) => Some(v.as_str()),
             Some(metadata::Version::Dynamic(_)) => entry.and_then(|e| e.version.as_deref()),
@@ -96,7 +71,6 @@ impl<'a> ToolText<'a> {
         };
         Self {
             name,
-            slug,
             version,
             command: format!("{} {name}", exe_name()),
             tags: tool.tags.join(", "),
@@ -113,21 +87,13 @@ impl<'a> ToolText<'a> {
                 ("tool.version", self.version.unwrap_or_default()),
                 ("tool.command", &self.command),
                 ("tool.tags", &self.tags),
-                ("skill.slug", self.slug),
             ],
         )
     }
 }
 
 impl Catalog {
-    pub(crate) fn render(
-        &self,
-        slug: &str,
-        date: &str,
-        catalog_stamp: &str,
-        cache: &metadata::Cache,
-    ) -> (String, String) {
-        let mut groups = BTreeMap::<&str, Vec<String>>::new();
+    pub(crate) fn render(&self, cache: &metadata::Cache) -> String {
         let launcher = exe_name();
         let mut list = format!(
             "Available commands via {launcher} NAME [ARGS...] (e.g. {launcher} node --version)\nRun {launcher} NAME --help for usage, agent tips and recent successful and failed calls when available.\nRun {launcher} --update NAME to check one tool for updates, or {launcher} --update for all tools.\n\n",
@@ -160,7 +126,7 @@ impl Catalog {
                 ("", "")
             };
             let entry = cache.tools.get(name);
-            let text = ToolText::new(t, name, slug, entry);
+            let text = ToolText::new(t, name, entry);
             let command = &text.command;
             let tags = &text.tags;
             let version = text.version;
@@ -174,71 +140,9 @@ impl Catalog {
                 "{gray}[{}] {command}{version} [{tags}] {description}{reset}\n",
                 self.tools.len() - i
             ));
-            let mut line = format!("- `{command}` {description}");
-            if !t.skill.is_empty() {
-                line.push(' ');
-                line.push_str(&text.render(&t.skill));
-            }
-            groups
-                .entry(t.tags.first().map_or("Other", String::as_str))
-                .or_default()
-                .push(line);
         }
-        let mut md = format!(
-            r#"---
-name: '{slug}'
-description: Discover preferred local CLI tools when choosing a utility, setting up project tooling, troubleshooting a missing or failing command, or considering installation. Reuse project-specific command examples. Skip routine calls to familiar tools.
----
-
-# CLI Hub
-
-{launcher} {VERSION}
-{catalog_stamp}
-Skill updated (UTC): {date}
-
-{INTRO}
-
-## Using and installing this skill
-
-On each use of this skill, run `{launcher}` without arguments. Compare `Catalog updated` and `Skill updated (UTC)` with the timestamps in the installed global copy. If either differs, update that copy from the file at `{launcher} --skill-path` or the Markdown from `{launcher} --skill`, then read it again. Routine updates do not require a new installation prompt.
-
-Use `{launcher} NAME [ARGS...]` with the tool's native arguments. For usage details and available examples, run `{launcher} NAME --help` only for the tool you need. Check the exit code and the expected result. Run `{launcher} --update NAME` to check one tool or `{launcher} --update` for all tools.
-
-Ask about global installation only after the user explicitly asks you to read this skill, you have read it, and it is missing globally. Using the skill in a project alone never triggers that question. Ask separately before creating a project skill. Wait for explicit approval for each scope, including replacement of a differently named installation. Keep these questions in the conversation. Never copy installation prompts or reminders into `AGENTS.md` or other agent files.
-
-## Project experience
-
-- When using this skill in a named project, check for that project's CLI skill. If it exists, review it first as described below and update it during use with new findings from this project. If it is missing and a command proved useful, ask whether to create it locally. Explain its purpose and proposed path. If approved, use the project's skill location. Only in a Git repository, exclude just that skill's directory locally via `git rev-parse --git-path info/exclude` before writing. Verify the exclusion with `git check-ignore`. Never untrack existing files.
-- Inside the project skill, record its own absolute `SKILL.md` path and the project name. Keep only useful successes and failures for that project. Include the relevant working directory, sanitized command, expected and actual results, cause if known, and verified fix. Update examples as you work. Omit secrets and raw logs.
-- Include the following review procedure in the project skill. On each use in this project, check its own file modification time before any edits. If older than 48 hours, review the current `{launcher}` catalog and available prior chats for this project. Correct stale examples and retain useful failures. Report missing evidence and leave an incomplete review due. After a complete review, save the skill or touch it if unchanged. Use no separate timestamp, ledger or scheduled job.
-- Apply this rule to both skills. If `{launcher}` is unavailable, check for a temporary environment issue. If it remains unavailable, ask whether to remove the affected skill. Never delete it without explicit approval.
-"#
-        );
-        if update::local_source(&self.update_path).is_some() {
-            md.push_str("\nIf the global `AGENTS.md` assigns a CLI-HUB maintainer, send that maintainer reports of command failures and requests for additional tools. Include the command name and a short description of the problem or use case. Omit secrets.\n");
-        }
-        for (tag, lines) in groups {
-            md.push_str(&format!("\n## {tag}\n\n{}\n", lines.join("\n")));
-        }
-        (list, md)
+        list
     }
-}
-
-#[test]
-fn skill_slug_is_one_safe_directory() {
-    for s in [
-        "",
-        "..",
-        "../escape",
-        "a/b",
-        "nul",
-        "con",
-        "foo--bar",
-        "a:b",
-    ] {
-        assert!(!valid_slug(s));
-    }
-    assert!(valid_slug("cli-hub"));
 }
 
 #[test]

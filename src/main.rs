@@ -1,9 +1,10 @@
+mod agents;
 mod builtin;
 mod catalog;
 mod engines;
 mod http;
 mod launcher;
-use catalog::{Catalog, Tool, ToolText, valid_slug};
+use catalog::{Catalog, Tool, ToolText};
 use std::{
     env, fs,
     io::Write,
@@ -147,24 +148,15 @@ fn launch() -> Result<i32> {
     }
 
     builtin::register(&mut data);
-    let default_slug = launcher
-        .to_ascii_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
-    let slug = data
-        .skill
-        .slug
-        .as_deref()
-        .unwrap_or(match default_slug.as_str() {
-            "chub" => "chub-prefered-local-cli-tools-for-ai-agents",
-            other => other,
-        });
-    if !valid_slug(slug) {
-        return Err("Invalid skill.slug".into());
+    if name == "--agent-install" {
+        let path = args.next().ok_or("Expected --agent-install PATH")?;
+        if args.next().is_some() {
+            return Err("Expected --agent-install PATH".into());
+        }
+        agents::install(&file, Path::new(&path), &data)?;
+        return Ok(0);
     }
-    let registry = metadata::Registry::new(&data, &exe, slug, date);
+    let registry = metadata::Registry::new(&data, &exe, date);
     if name == "--internal-runtime" {
         let target = args.next().ok_or("Missing target")?;
         let target = target.to_str().ok_or("Invalid target")?;
@@ -203,8 +195,9 @@ fn launch() -> Result<i32> {
         }
         registry.refresh_selected(selection)?;
     }
-    let (cache, date, list, md, saved) = registry.render();
-    let builtin = updating || matches!(name, "" | "--skill" | "--skill-path");
+    agents::sync(&data);
+    let builtin = updating || name.is_empty();
+    let cache = registry.cache();
     if !builtin && let Some(t) = data.tools.get(name) {
         return registry.invoke(cache, name, t, args.collect());
     }
@@ -219,29 +212,19 @@ fn launch() -> Result<i32> {
     } else {
         None
     };
-    let path = &registry.path;
     let result = (|| -> Result<i32> {
         match name {
             "" | "--refresh" | "--update" => {
-                saved?;
+                let list = data.render(&cache);
                 if updating {
                     let _ = writeln!(std::io::stderr(), "Refresh complete.");
                 }
                 writeln!(
                     output(),
-                    "{launcher} {VERSION}\n{}\n{INTRO}\n\
-                     \nCLI Hub skill (all commands)\n\
-                     Skill updated (UTC): {date}\n\
-                     Keep your installed skill up to date. When the timestamp changes, copy this file: %TEMP%\\{launcher}\\skills\\SKILL.md\n\
-                     To read or save the skill without accessing that path, run {launcher} --skill\n\n{}",
+                    "{launcher} {VERSION}\n{}\n{INTRO}\n\n{}",
                     registry.catalog_stamp(),
                     list.trim_end_matches('\n')
                 )?;
-            }
-            "--skill" => write!(output(), "{md}")?,
-            "--skill-path" => {
-                saved?;
-                writeln!(output(), "{}", path.display())?;
             }
             _ => {
                 return Err(

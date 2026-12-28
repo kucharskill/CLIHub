@@ -105,7 +105,7 @@ async function test(){
     assert(rows.some(x=>x.event==='pipe_closed' && x.stream===stream));
     assert.equal(rows.at(-1).code,17);
   }
-  assert.equal(spawnSync(exe,['--skill'],options).status,0);
+  assert.equal(spawnSync(exe,[],options).status,0);
   assert.equal(spawnSync(exe,['missing'],options).status,1);
   assert.deepEqual(logs('_chub').map(x=>x[0].kind).sort(),['catalog','unknown']);
   // The launcher must exit even when the caller leaves stdin open.

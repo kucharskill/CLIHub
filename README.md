@@ -44,12 +44,12 @@ Save the file and run `chub js --version`. You should see the same version as `c
 | `args` | Fixed arguments to insert before the arguments you type. |
 | `searchPath` | Extra directories to search after `PATH`, such as `["%ProgramFiles%/MyTool"]`. |
 | `env` | Environment variables for the child process. |
-| `description`, `tags`, `skill` | A short description, categories and an optional usage tip. The first tag groups commands in the generated skill. |
+| `description`, `tags`, `skill` | A short description, categories and an optional usage tip. The first tag groups commands in agent instructions. |
 
 <details>
 <summary>Use multiple catalogs or chain commands</summary>
 
-Rename the executable to `dev.exe` to use `dev.json` in the same folder. Set `"skill": {"slug": "dev-tools"}` at the top level to give the generated skill a distinct name.
+Rename the executable to `dev.exe` to use `dev.json` in the same folder.
 
 When one entry calls another, use `aliasArgs` on the second entry for arguments that should apply only when it serves as an intermediary. Direct calls skip those arguments. In fixed arguments, `{commandDir}/` refers to the executable's directory. Avoid circular references.
 
@@ -124,8 +124,9 @@ Network speed and existing package caches affect the first call. These measureme
 ## Help and AI agents
 
 - Run `chub NAME --help` for help, usage tips and recent examples if [logging](#local-diagnostics) is enabled.
-- Run `chub --skill` for a compact Markdown catalog of commands grouped by category, with descriptions and optional tips. Use `chub --skill-path` to locate the file or `chub --skill > SKILL.md` to save a copy.
-- Run `chub` to compare the catalog and skill timestamps with your installed copy. Replace it when either timestamp changes. Review descriptions, tips and captured help before sharing.
+- Run `chub --agent-install "C:\path\to\AGENTS.md"` to add a short list of commands by category to an existing UTF-8 instructions file. This replaces `--skill` and `--skill-path`. Remove any previously installed CLI Hub skill after checking the new section.
+- Each launch checks the registered files and updates only the block between `<!-- CLIHUB_START -->` and `<!-- CLIHUB_END -->` when needed. Missing files and ambiguous markers are skipped. To stop syncing, remove the path from `agentFiles` in `chub.json` before deleting the block.
+- The instructions ask agents to get your approval before recording repeated commands in a project skill. Review command names and categories before sharing an instructions file.
 
 <details>
 <summary>Customize a command's version, help and tips</summary>
@@ -142,7 +143,7 @@ Add these fields to a tool that supports the indicated flags. Choose commands th
 
 The first capture group extracts the version from standard output or error. Omit `pattern` for a plain numeric version. Run `chub` to see versions and `chub NAME --help` for detailed help. For fixed values use `"version": "1.2.3"` and `"help": {"text": "Run the command with a file path."}`.
 
-Set a separate `command` and `args` inside `version` or `help` to run a different program for that check. Descriptions, tips and help support `{process.name}`, `{process.version}`, `{tool.name}`, `{tool.version}`, `{tool.command}`, `{tool.tags}` and `{skill.slug}`.
+Set a separate `command` and `args` inside `version` or `help` to run a different program for that check. Descriptions, tips and help support `{process.name}`, `{process.version}`, `{tool.name}`, `{tool.version}`, `{tool.command}` and `{tool.tags}`.
 
 </details>
 

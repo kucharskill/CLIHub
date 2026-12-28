@@ -226,7 +226,7 @@ Promise.all(Array.from({length:5},concurrent)).then(()=>{
   assert.match(String(first.stdout),/one usage/);
   assert.equal(diagnostics(),pass);
   assert.equal(count(),6);
-  assert.doesNotMatch(fs.readFileSync(path.join(root,'skills','SKILL.md'),'utf8'),/(one|two) usage/);
+  assert(!fs.existsSync(path.join(root,'skills','SKILL.md')));
   assert.match(String(run(['two','--help']).stdout),/two usage/);
   const catalog=read();
   catalog.tools.two.checked=1;
