@@ -22,7 +22,7 @@ fn section(data: &Catalog, cache: &Cache) -> String {
     for (group, entries) in groups {
         text.push_str(&format!("### {group}\n{}\n", entries.join("\n")));
     }
-    text.push_str("\nIf you repeatedly use commands in a project, ask the user whether to record them and keep them up to date in a local project skill. Wait for approval before doing so.\n");
+    text.push_str("\nWhen you repeatedly use CLI commands in a project, ask the user before creating the local skill `project-cli-tools`. Wait for approval. Record each command, arguments, purpose and a brief usage example, plus relevant preferences and links between CLI commands. Avoid duplicates. Include this rule in `project-cli-tools`: \"If you find this skill ineffective or outdated during use, ask the user before updating it and wait for approval.\" After approval, correct affected entries or remove obsolete links.\n");
     text.push_str(&format!(
         "\nIf a `{exe}` command fails or you need a new command, check for an assigned CLI Hub maintainer. If assigned, send them a brief asynchronous report with the source chat ID, command name and error or use case. Omit secrets and sensitive data. Avoid duplicate reports and self-messages. If messaging is unavailable, tell the user. Continue without waiting for a reply.\n"
     ));
