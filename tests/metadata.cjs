@@ -50,7 +50,7 @@ else console.log('run');
   cfg.agentFiles=[agent];
   save();
   assert.match(run([]).stdout,/\] chub a \[\] fixture/);
-  assert.match(fs.readFileSync(agent,'utf8'),/Other: a, b/);
+  assert.match(fs.readFileSync(agent,'utf8'),/### Other\r?\n- `a` - fixture\r?\n- `b` - fixture/);
   assert(!fs.existsSync(log));
   const jobs=Array.from({length:5},()=>once(spawn(exe,['a','work'],{cwd,env}),'close'));
   for(const [code] of await Promise.all(jobs)) assert.equal(code,0);
@@ -95,7 +95,7 @@ else console.log('run');
   save();
   const result=run(['--refresh']);
   assert.match(result.stdout,/\] chub a \[\] fixture/);
-  assert.match(md(),/Other: a, b/);
+  assert.match(md(),/### Other\r?\n- `a` - fixture\r?\n- `b` - fixture/);
   assert.deepEqual(result.stderr.trimEnd().split(/\r?\n/).slice(0,6),[
     '[1/10] a','  Checking version...','  Version check failed','  Reading help...',
     '[2/10] b','  Checking version...'

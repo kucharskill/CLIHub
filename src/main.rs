@@ -148,15 +148,15 @@ fn launch() -> Result<i32> {
     }
 
     builtin::register(&mut data);
+    let registry = metadata::Registry::new(&data, &exe, date);
     if name == "--agent-install" {
         let path = args.next().ok_or("Expected --agent-install PATH")?;
         if args.next().is_some() {
             return Err("Expected --agent-install PATH".into());
         }
-        agents::install(&file, Path::new(&path), &data)?;
+        agents::install(&file, Path::new(&path), &data, &registry.cache())?;
         return Ok(0);
     }
-    let registry = metadata::Registry::new(&data, &exe, date);
     if name == "--internal-runtime" {
         let target = args.next().ok_or("Missing target")?;
         let target = target.to_str().ok_or("Invalid target")?;
@@ -195,9 +195,9 @@ fn launch() -> Result<i32> {
         }
         registry.refresh_selected(selection)?;
     }
-    agents::sync(&data);
     let builtin = updating || name.is_empty();
     let cache = registry.cache();
+    agents::sync(&data, &cache);
     if !builtin && let Some(t) = data.tools.get(name) {
         return registry.invoke(cache, name, t, args.collect());
     }

@@ -35,8 +35,14 @@ pub fn open(path: &Path) -> Result<File> {
 
 pub fn register(data: &mut Catalog) {
     for (name, description) in [
-        ("node", "Run JavaScript with Node.js."),
-        ("npm", "Manage Node.js packages and run project scripts."),
+        (
+            "node",
+            "Run JavaScript with Node.js. Use {process.name} only if the project has no Node.js environment of its own.",
+        ),
+        (
+            "npm",
+            "Manage packages and run scripts. Use {process.name} only if the project has no Node.js environment of its own.",
+        ),
         ("npx", "Run commands from npm packages."),
         ("bun", "Run JavaScript and TypeScript with Bun."),
         ("bunx", "Run npm package executables with Bun x."),

@@ -35,7 +35,7 @@ try {
     & $exe --agent-install $path
     Assert-Check ($LASTEXITCODE -eq 0) 'Register agent'
     $md = Get-Content $path -Raw
-    Assert-Check ($md.StartsWith($prefix) -and $md.Contains('test: probe') -and $md.Contains('ask the user') -and !$md.Contains('private-value')) 'Agent catalog'
+    Assert-Check ($md.StartsWith($prefix) -and $md.Contains('### test') -and $md.Contains('- `probe` - Test') -and $md.Contains('ask the user') -and $md.Contains('Use chub only if the project has no Node.js environment of its own.') -and !$md.Contains('private-value')) 'Agent catalog'
     Assert-Check ([IO.File]::ReadAllBytes($path)[0] -eq 239 -and $md -notmatch '(?<!\r)\n') 'Keep BOM and CRLF'
     $configHash = (Get-FileHash $config).Hash
     & $exe --agent-install $path
@@ -68,14 +68,14 @@ try {
     node -e 'const a=["a b","a&b","żółć","",String.fromCharCode(34)];const b=Buffer.from([0,13,10,255,1]);const r=require("child_process").spawnSync(process.env.CHUB_TEST_EXE,["probe",...a],{input:b});require("assert").deepStrictEqual([r.status,r.stdout,r.stderr.toString()],[17,b,JSON.stringify([a,"private-value"])])'
     Assert-Check ($LASTEXITCODE -eq 0) 'Binary streams or arguments'
     $suffix = "Other instructions`r`n"
-    [IO.File]::WriteAllText($path, $md.Replace('test: probe','stale') + $suffix)
+    [IO.File]::WriteAllText($path, $md.Replace('### test','stale') + $suffix)
     [IO.File]::WriteAllText($second,"other`n")
     & $exe node --version
-    Assert-Check ((Get-Content $path -Raw) -ceq ($md+$suffix) -and (Get-Content $second -Raw).Contains('test: probe')) 'Repair on tool invocation'
+    Assert-Check ((Get-Content $path -Raw) -ceq ($md+$suffix) -and (Get-Content $second -Raw).Contains('### test')) 'Repair on tool invocation'
     $cfg.tools.probe.tags = @('changed')
     $cfg | ConvertTo-Json -Depth 10 | Set-Content $config
     & $exe | Out-Null
-    Assert-Check ((Get-Content $path -Raw) -ceq ($prefix + ((Get-Content $second -Raw).Substring(6).Replace("`n","`r`n")) + $suffix) -and (Get-Content $second -Raw).Contains('changed: probe')) 'Preserve surrounding instructions'
+    Assert-Check ((Get-Content $path -Raw) -ceq ($prefix + ((Get-Content $second -Raw).Substring(6).Replace("`n","`r`n")) + $suffix) -and (Get-Content $second -Raw).Contains('### changed')) 'Preserve surrounding instructions'
     Set-Content $second '<!-- CLIHUB_START -->'
     $broken = (Get-FileHash $second).Hash
     Remove-Item -LiteralPath $path

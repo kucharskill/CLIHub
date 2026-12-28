@@ -1,21 +1,26 @@
-use crate::{Catalog, Result, exe_name};
+use crate::{Catalog, Result, ToolText, exe_name, metadata::Cache};
 use std::{collections::BTreeMap, fs, io::Write, path::Path};
 
 const BEGIN: &str = "<!-- CLIHUB_START -->";
 const END: &str = "<!-- CLIHUB_END -->";
 
-fn section(data: &Catalog) -> String {
+fn section(data: &Catalog, cache: &Cache) -> String {
     let exe = exe_name();
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for (name, tool) in &data.tools {
         let group = tool.tags.first().map_or("Other", String::as_str);
-        groups.entry(group).or_default().push(name.as_str());
+        let text = ToolText::new(tool, name, cache.tools.get(name));
+        let description = text.render(&tool.description);
+        groups.entry(group).or_default().push(format!(
+            "- `{name}` - {}",
+            description.replace(['\r', '\n'], " ")
+        ));
     }
     let mut text = format!(
-        "{BEGIN}\n## Preferred local CLI tools\n\nBefore searching PATH or installing a command-line tool, run `{exe}` to check availability. Run listed tools with `{exe} NAME [ARGS...]` unless the user requests another method. Use `{exe} NAME --help` for usage, tips and recent successful and failed calls.\n\n"
+        "{BEGIN}\n## Preferred local CLI tools\n\nBefore searching PATH or installing a command-line tool, run `{exe}` to check availability. Run listed tools with `{exe} NAME [ARGS...]` unless the user requests another method or the entry specifies a project environment. Use `{exe} NAME --help` for usage, tips and recent successful and failed calls.\n\n"
     );
-    for (group, names) in groups {
-        text.push_str(&format!("- {group}: {}\n", names.join(", ")));
+    for (group, entries) in groups {
+        text.push_str(&format!("### {group}\n{}\n", entries.join("\n")));
     }
     text.push_str("\nIf you repeatedly use commands in a project, ask the user whether to record them and keep them up to date in a local project skill. Wait for approval before doing so.\n");
     text.push_str(END);
@@ -73,24 +78,24 @@ fn refresh(path: &Path, block: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn sync(data: &Catalog) {
+pub fn sync(data: &Catalog, cache: &Cache) {
     if data.agent_files.is_empty() {
         return;
     }
-    let block = section(data);
+    let block = section(data, cache);
     for path in &data.agent_files {
         let _ = refresh(path, &block);
     }
 }
 
-pub fn install(config: &Path, path: &Path, data: &Catalog) -> Result<()> {
+pub fn install(config: &Path, path: &Path, data: &Catalog, cache: &Cache) -> Result<()> {
     let path = std::path::absolute(path)?;
     if path.canonicalize()? == config.canonicalize()? {
         return Err("Cannot register the catalog as instructions".into());
     }
     let old = fs::read_to_string(config)?;
     let mut files = serde_json::from_str::<Catalog>(&old)?.agent_files;
-    refresh(&path, &section(data))?;
+    refresh(&path, &section(data, cache))?;
     if !files.contains(&path) {
         files.push(path.clone());
         // Preserve the formatting and order of all other catalog entries.
@@ -110,7 +115,7 @@ pub fn install(config: &Path, path: &Path, data: &Catalog) -> Result<()> {
         serde_json::from_str::<Catalog>(&new)?;
         replace(config, &old, &new)?;
     }
-    sync(data);
+    sync(data, cache);
     writeln!(crate::output(), "Registered {}", path.display())?;
     Ok(())
 }
