@@ -172,7 +172,12 @@ fn node_failures(lines: std::str::Lines<'_>) -> Option<String> {
     let count = report
         .lines()
         .rev()
-        .find_map(|s| s.strip_prefix("ℹ fail "))?;
+        .find_map(|s| s.strip_prefix("ℹ fail "))
+        .or_else(|| {
+            let mut lines = report.lines().rev();
+            let count = lines.find_map(|s| s.strip_prefix("# fail "))?;
+            lines.any(|s| s.starts_with("not ok ")).then_some(count)
+        })?;
     let count = count.parse::<std::num::NonZeroU32>().ok()?;
     Some(format!("Node test failures: {count} (see stdout)"))
 }
@@ -340,6 +345,24 @@ mod tests {
             ["Node test failures: 3 (see stdout)"]
         );
         for text in ["ℹ fail 0", "ℹ fail 1 private", "ordinary output"] {
+            let row = serde_json::json!({"event":"stdout","text":text}).to_string();
+            assert!(super::node_failures(row.lines()).is_none());
+        }
+    }
+
+    #[test]
+    fn node_tap_requires_a_failed_test_and_only_reports_the_count() {
+        let report = r#"{"event":"stdout","text":"TAP version 13\nnot ok 1 - private name\n  private details\n# fa"}
+{"event":"stdout","text":"il 2\r\n# skipped 0\n"}"#;
+        assert_eq!(
+            super::node_failures(report.lines()).as_deref(),
+            Some("Node test failures: 2 (see stdout)")
+        );
+        for text in [
+            "# fail 3",
+            "not ok 1\n# fail 0",
+            "not ok 1\n# fail 1 private",
+        ] {
             let row = serde_json::json!({"event":"stdout","text":text}).to_string();
             assert!(super::node_failures(row.lines()).is_none());
         }
