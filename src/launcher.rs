@@ -41,14 +41,87 @@ impl<'a> Chain<'a> {
     }
 }
 impl Catalog {
-    pub fn private_engine(&self, program: &str, extra: &[String]) -> bool {
-        cfg!(windows)
-            && matches!(program, "node" | "bun" | "uv" | "curl")
-            && extra.is_empty()
-            && self
-                .tools
-                .get(program)
-                .is_some_and(|t| t.command == program && t.args.is_empty())
+    // Validate the entire graph before any installation. Alias edges and
+    // declared requirements share the same cycle detection.
+    fn dependencies<'a>(
+        &'a self,
+        name: &'a str,
+        stack: &mut Vec<&'a str>,
+        done: &mut Vec<&'a str>,
+    ) -> Result<()> {
+        if done.contains(&name) {
+            return Ok(());
+        }
+        if stack.contains(&name) {
+            return Err(format!("Circular dependency: {} -> {name}", stack.join(" -> ")).into());
+        }
+        if !self.tools.contains_key(name) {
+            return Err(format!("Unknown required command {name:?}").into());
+        }
+        stack.push(name);
+        let chain = self.chain(name)?;
+        for step in chain.steps {
+            for dep in &step.required {
+                self.dependencies(dep, stack, done)?;
+            }
+        }
+        stack.pop();
+        done.push(name);
+        Ok(())
+    }
+
+    fn prepare(
+        &self,
+        name: &str,
+        target: &str,
+        needs_bun: bool,
+        needs_node: bool,
+    ) -> Result<crate::engines::Engines> {
+        let mut order = Vec::new();
+        let mut stack = Vec::new();
+        if self.tools.contains_key(target) {
+            self.dependencies(target, &mut stack, &mut order)?;
+        }
+        if target != name {
+            for dep in &self.tools[name].required {
+                self.dependencies(dep, &mut stack, &mut order)?;
+            }
+        }
+        if needs_bun {
+            self.dependencies("bun", &mut stack, &mut order)?;
+        }
+        if needs_node {
+            self.dependencies("node", &mut stack, &mut order)?;
+        }
+        let exe = env::current_exe()?;
+        let registry = crate::metadata::Registry::new(self, &exe, jiff::Timestamp::now());
+        let mut seen = std::collections::BTreeSet::new();
+        let mut extra = Vec::new();
+        for id in order {
+            let chain = self.chain(id)?;
+            if let Some(t) = chain.download() {
+                let url = t.download.as_deref().unwrap();
+                // Background checks always address the catalog owner of the file, never a package using it.
+                let owner = chain
+                    .steps
+                    .iter()
+                    .rev()
+                    .nth(1)
+                    .map_or(id, |a| a.command.as_str());
+                if seen.insert(url) {
+                    crate::download::prepare(&registry, owner, t, crate::download::Mode::Run)?;
+                } else {
+                    crate::download::executable(t)?;
+                }
+            } else if id != target {
+                let file = search(chain.program, &chain.extra)
+                    .map_err(|why| format!("Required command {id:?}: {why}"))?;
+                extra.push(file);
+            }
+        }
+        let mut installed = crate::engines::Engines::installed(self);
+        installed.0.extend(extra);
+        Ok(installed)
     }
 
     pub(crate) fn chain<'a>(&'a self, mut name: &'a str) -> std::result::Result<Chain<'a>, String> {
@@ -87,15 +160,18 @@ impl Catalog {
         if diagnostic.is_some() {
             chain.extra.extend_from_slice(&self.tools[name].search_path);
         }
-        let managed = self.private_engine(chain.program, &chain.extra);
+        let managed =
+            chain.extra.is_empty() && chain.download().is_some_and(|t| t.engine.is_some());
         let needs_bun = managed
             && chain.program == "node"
-            && (diagnostic.is_some() || chain.steps.iter().any(|t| t.command == "npx"));
-        let engines = crate::engines::Engines::prepare()?;
-        let file = if let Some(tool) = chain.download() {
+            && (target == "npx" && diagnostic.is_some()
+                || chain.steps.iter().any(|s| s.command == "npx"));
+        let needs_node = chain.program == "bun"
+            && (chain.steps.iter().any(|s| s.command == "bunx")
+                || diagnostic.is_some_and(|(cmd, _)| cmd == "bunx"));
+        let engines = self.prepare(name, target, needs_bun, needs_node)?;
+        let file = if let Some(tool) = chain.download().filter(|t| t.engine.is_none() || managed) {
             crate::download::executable(tool)?
-        } else if managed {
-            engines.file(chain.program)?
         } else {
             search(chain.program, &chain.extra).map_err(|reason| {
                 format!(
@@ -143,7 +219,7 @@ impl Catalog {
                 Path::new(a) == file.with_file_name("node_modules/npm/bin/npx-cli.js")
             })
         {
-            let mut x = Command::new(engines.file("bun")?);
+            let mut x = Command::new(crate::download::executable(&self.tools["bun"])?);
             for (k, v) in cmd.get_envs() {
                 if let Some(v) = v {
                     x.env(k, v);

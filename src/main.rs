@@ -162,7 +162,7 @@ fn launch() -> Result<i32> {
         let target = args.next().ok_or("Missing target")?;
         let target = target.to_str().ok_or("Invalid target")?;
         let expected = args.next().ok_or("Missing runtime key")?;
-        if let Some(tool) = data.chain(target)?.download() {
+        if let Some(tool) = data.tools.get(target).filter(|t| t.download.is_some()) {
             download::prepare(
                 &registry,
                 target,

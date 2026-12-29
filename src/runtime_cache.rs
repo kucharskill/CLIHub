@@ -54,7 +54,12 @@ fn read(file: &std::path::Path) -> Option<Record> {
     serde_json::from_slice(&fs::read(file).ok()?).ok()
 }
 
-pub(crate) fn schedule(path: &std::path::Path, key: &str, name: &str) -> Result<()> {
+pub(crate) fn schedule(
+    path: &std::path::Path,
+    key: &str,
+    name: &str,
+    due: impl Fn(std::time::SystemTime) -> bool,
+) -> Result<()> {
     if path
         .metadata()
         .and_then(|m| m.modified())
@@ -211,7 +216,7 @@ fn cached<T>(
     let file = location(&key);
     let lock_path = file.with_extension("lock");
     if let Some(found) = read(&file).and_then(&hit) {
-        let _ = schedule(&lock_path, &key, target);
+        let _ = schedule(&lock_path, &key, target, due);
         return Ok(found);
     }
     fs::create_dir_all(file.parent().unwrap())?;

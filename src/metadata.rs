@@ -141,6 +141,9 @@ pub(crate) fn hash(data: impl AsRef<[u8]>) -> String {
 fn signature(data: &Catalog, name: &str, t: &Tool) -> String {
     let mut bytes =
         serde_json::to_vec(&(&t.command, &t.args, &t.env, &t.version, &t.help)).unwrap();
+    if !t.required.is_empty() {
+        bytes.extend(serde_json::to_vec(&t.required).unwrap());
+    }
     if let Some(url) = &t.download {
         bytes.extend(url.as_bytes());
     }
@@ -352,8 +355,10 @@ impl<'a> Registry<'a> {
             .enumerate()
         {
             let _ = writeln!(std::io::stderr(), "[{}/{total}] {target}", i + 1);
-            if let Ok(chain) = self.data.chain(target)
-                && let Some(tool) = chain.download()
+            if let Some(tool) = tools.get(target)
+                && let Some(url) = &tool.download
+                && (tool.engine.is_none() || selection.is_some())
+                && refreshed.insert(hash(url))
             {
                 let _ = writeln!(std::io::stderr(), "  Checking download...");
                 if let Err(e) =
@@ -463,7 +468,13 @@ impl<'a> Registry<'a> {
         }
         if prepared.is_some() {
             entry.prepared = prepared;
-        } else if force && let Some(tool) = self.data.chain(name)?.download() {
+        } else if force
+            && let Some(tool) = self
+                .data
+                .chain(name)?
+                .download()
+                .filter(|t| t.engine.is_none() || name == t.command)
+        {
             entry.prepared = crate::download::stamp(tool).map(|p| p.0);
         } else if force
             && matches!(t.command.as_str(), "npx" | "bunx")
@@ -607,15 +618,6 @@ impl<'a> Registry<'a> {
         t: &Tool,
         args: Vec<OsString>,
     ) -> Result<i32> {
-        if let Some(tool) = self.data.chain(name)?.download() {
-            let stamp = crate::download::prepare(self, name, tool, crate::download::Mode::Run)?;
-            if (t.version_probe().is_some() || t.help_probe().is_some())
-                && cache.tools.get(name).and_then(|e| e.prepared) != Some(stamp)
-            {
-                self.refresh_entry(name, false, false, Some(stamp))?;
-                cache = self.snapshot()?.0;
-            }
-        }
         let version_request = args.len() == 1 && args[0] == "--version";
         if version_request {
             match &t.version {
@@ -639,6 +641,18 @@ impl<'a> Registry<'a> {
         let plan = probe::Plan::new(self.data, name, None, true).inspect_err(|err| {
             probe::log_failure(self.data, name, t, &args, err.to_string());
         })?;
+        if let Some(tool) = self
+            .data
+            .chain(name)?
+            .download()
+            .filter(|t| t.engine.is_none() || name == t.command)
+            && let Some((stamp, _)) = crate::download::stamp(tool)
+            && (t.version_probe().is_some() || t.help_probe().is_some())
+            && cache.tools.get(name).and_then(|e| e.prepared) != Some(stamp)
+        {
+            self.refresh_entry(name, false, false, Some(stamp))?;
+            cache = self.snapshot()?.0;
+        }
         if let (Some((cmd, index)), Some(stamp)) = (&plan.original, plan.stamp) {
             let spec = cmd.get_args().nth(*index).unwrap();
             let mut changed = false;

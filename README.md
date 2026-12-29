@@ -14,7 +14,7 @@ chub
 chub node --version
 ```
 
-`chub` lists the available commands. The first tool call needs internet access to download the runtimes. The last command prints the Node.js version, for example `v26.15.1`.
+`chub` lists the available commands. Listing tools downloads no runtimes. The first call to a managed tool needs internet access for that tool and its dependencies. The last command prints the Node.js version, for example `v26.15.1`.
 
 The installer adds CLI Hub to your user `PATH`. Open a new terminal if Windows cannot find `chub`. For a portable setup, download [chub.exe](https://github.com/kucharskill/CLIHub/releases/latest/download/chub.exe) into a writable folder and run `.\chub.exe`. It creates `chub.json` beside the executable if needed.
 
@@ -43,6 +43,7 @@ Save the file and run `chub js --version`. You should see the same version as `c
 | `command` | A registered name, an executable on `PATH` or an absolute path. Choose a new catalog name because built-in names are reserved. |
 | `args` | Fixed arguments to insert before the arguments you type. |
 | `download` | HTTPS URL of a trusted Windows EXE or ZIP. Set `command` to the EXE filename or its relative path inside the ZIP. |
+| `required` | Catalog names to prepare before launch, for example `["uvx", "npx"]` when a script starts those tools itself. |
 | `searchPath` | Extra directories to search after `PATH`, such as `["%ProgramFiles%/MyTool"]`. |
 | `env` | Environment variables for the child process. |
 | `description`, `tags`, `skill` | A short description, categories and an optional usage tip. The first tag groups commands in agent instructions. |
@@ -62,6 +63,10 @@ Add an entry like this under `tools`. Replace the example URL and executable pat
 ```
 
 Run `chub example --version`. CLI Hub keeps the ZIP contents together so the EXE can find its DLLs. For a standalone EXE, use its HTTPS URL and set `command` to its filename. Downloads are limited to 1 GiB. GitHub release assets require a matching size and SHA-256 digest from the public GitHub API. For other hosts, choose a source you trust because HTTPS alone does not verify the publisher.
+
+Two entries with the same full download URL share one installation and update check. Set each entry's `command` to its own EXE inside the ZIP. CLI Hub recognizes ZIP files by their contents, even if the URL has no extension.
+
+CLI Hub prepends installed executable directories to the child process's `PATH`. Only register downloads you trust. Use `required` for dependencies that must be available even on a clean machine. CLI Hub follows aliases and nested requirements, rejects cycles and prepares each download once. Child processes use physical executable names. Catalog aliases and their fixed arguments apply only through CLI Hub.
 
 After 10 minutes, the next call checks the GitHub release redirect in the background. Keep the asset name stable across releases. Other HTTPS links use ETag or Last-Modified when available. If the source changes, the following call installs the new copy. A failed update keeps the working copy. Use `chub --update example` to check immediately or to download again when the server provides no change information.
 
@@ -173,14 +178,14 @@ Run `chub --update NAME` to check one tool now, or `chub --update` to check the 
 | Component | When it changes |
 |---|---|
 | CLI Hub | Checks [GitHub Releases](https://github.com/kucharskill/CLIHub/releases/latest) in the background at most once every 10 minutes. The next launch uses the replacement and keeps your JSON settings. |
-| Node.js, Bun, uv and curl | The first tool call downloads missing runtimes. After seven days, the next tool call checks the set again. Busy or failed updates leave working copies in place. |
+| Node.js, Bun, uv and curl | Each runtime downloads on first use. Its first use after seven days checks for updates in the background. The following call installs a changed release. Busy or failed updates leave working copies in place. |
 | Supported `@latest` entries | After 10 minutes, the next use runs the cached version and checks npm in the background. If the tag changed, the following call resolves it again and may need internet access. |
 
 The package rule applies to registered `bunx PACKAGE@latest`, `bunx --bun PACKAGE@latest` and `npx -y --prefer-online PACKAGE@latest` commands. CLI Hub runs these through Bun. Use `--bun` only for compatible packages. Direct `chub npx` and `chub bunx` calls follow the runner's own caching rules.
 
 To use a trusted local build, set `"updatePath": "C:/build/chub.exe"` at the top level. CLI Hub checks that file on each launch. Remove the setting to resume GitHub checks.
 
-After a successful weekly runtime check, CLI Hub performs package cache maintenance, removes idle superseded downloads older than three days, removes idle files older than 14 days from `%TEMP%\chub\temp` and removes idle logs older than 72 hours. Files can remain until the next successful cleanup. Tools manage data they store elsewhere.
+Once a week, the next tool call performs cache maintenance for installed runtimes, removes idle superseded downloads older than three days, removes idle files older than 14 days from `%TEMP%\chub\temp` and removes idle logs older than 72 hours. Files can remain until the next successful cleanup. Tools manage data they store elsewhere.
 
 ## Local diagnostics
 

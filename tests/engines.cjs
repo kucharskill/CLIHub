@@ -8,7 +8,8 @@ const config=path.join(cwd,'chub.json');
 const original=fs.readFileSync(config);
 const cfg=JSON.parse(original);
 const root=path.join(process.env.TEMP,'chub');
-const file=(...parts)=>path.join(root,'runtimes',...parts);
+const {key,record}=require('./runtime-fixture.cjs');
+const file=(name,...parts)=>path.join(root,'cache','downloads',key(name),...parts);
 const env={...process.env,PATH:path.join(process.env.SystemRoot,'System32')};
 const call=(...args)=>{
   const r=spawnSync(exe,args,{cwd,env,encoding:'utf8',timeout:10000});
@@ -20,9 +21,27 @@ const runtime=name=>{
   fs.mkdirSync(dir,{recursive:true});
   fs.copyFileSync(process.execPath,path.join(dir,name+'.exe'));
   fs.utimesSync(path.join(dir,name+'.exe'),new Date(),new Date());
-  fs.writeFileSync(file(name,'current'),'v-test');
+  record(dir);
   return dir;
 };
+// Listing and unrelated native commands must work with no installed runtimes.
+cfg.tools.local={command:process.execPath,description:'native tool'};
+cfg.tools.invalid={...cfg.tools.local,required:['uvx','absent']};
+cfg.tools.loop={...cfg.tools.local,required:['loop-alias']};
+cfg.tools['loop-alias']={command:'loop',description:'recursive alias'};
+fs.writeFileSync(config,JSON.stringify(cfg));
+call();
+assert.equal(call('local','-p','123'),'123');
+for(const [id,reason] of [['invalid',/Unknown required command/],['loop',/Circular dependency/]]){
+  const failed=spawnSync(exe,[id,'-p','123'],{cwd,env,encoding:'utf8',timeout:3000});
+  assert.equal(failed.status,1);
+  assert.match(failed.stderr,reason);
+  assert.equal(failed.stdout,'');
+}
+assert.ok(!fs.existsSync(path.join(root,'cache','downloads')));
+delete cfg.tools.invalid;
+delete cfg.tools.loop;
+delete cfg.tools['loop-alias'];
 const node=runtime('node'), bun=runtime('bun');
 const scripts=path.join(node,'node_modules/npm/bin');
 fs.mkdirSync(scripts,{recursive:true});
@@ -103,6 +122,23 @@ try{
   assert.deepEqual(JSON.parse(call('forced',...user)),[bunExe,'--bun','test-package@1.2.3','sub',...user]);
   assert.deepEqual(JSON.parse(call('bunx','--bun','test-package@latest')),[bunExe,'--bun','test-package@latest']);
   assert.equal(fs.readFileSync(path.join(cwd,'view-count'),'utf8'),'1');
+  const download='https://example.invalid/123?file=456';
+  const shared=file(download,'v-test');
+  fs.mkdirSync(shared,{recursive:true});
+  for(const name of ['left','right']){
+    fs.copyFileSync(process.execPath,path.join(shared,name+'.exe'));
+    cfg.tools[name]={command:name+'.exe',description:name,download};
+  }
+  record(shared);
+  cfg.tools.helper={command:'left',required:['uvx','npx'],description:'Dependency alias'};
+  cfg.tools.consumer={...cfg.tools.local,required:['helper','right','uv','uvx']};
+  fs.writeFileSync(config,JSON.stringify(cfg));
+  for(const name of ['left','right']){
+    assert.equal(call(name,'-p','process.execPath'),path.join(shared,name+'.exe'));
+  }
+  const consumer=JSON.parse(call('consumer','-p','JSON.stringify(process.env.PATH.split(";"))'));
+  assert.deepEqual(consumer,[node,bun,uv,curl,shared,env.PATH]);
+  assert.equal(call('consumer','-p',"require('child_process').execFileSync('right.exe',['-p','process.execPath'],{encoding:'utf8'}).trim()"),path.join(shared,'right.exe'));
   console.log('Private runtime checks passed');
 }finally{
   fs.writeFileSync(config,original);

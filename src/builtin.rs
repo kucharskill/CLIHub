@@ -90,6 +90,8 @@ pub fn register(data: &mut Catalog) {
             name.into(),
             Tool {
                 command: command.into(),
+                engine: crate::engines::source(name).map(|_| name),
+                download: crate::engines::source(name).map(String::from),
                 args,
                 alias_args,
                 description: description.into(),

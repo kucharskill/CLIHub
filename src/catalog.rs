@@ -9,6 +9,10 @@ use std::{collections::BTreeMap, env, io::IsTerminal};
 pub(crate) struct Tool {
     pub(crate) command: String,
     pub(crate) download: Option<String>,
+    #[serde(default)]
+    pub(crate) required: Vec<String>,
+    #[serde(skip)]
+    pub(crate) engine: Option<&'static str>,
     #[serde(default, rename = "searchPath")]
     pub(crate) search_path: Vec<String>,
     #[serde(default)]
@@ -115,7 +119,6 @@ impl Catalog {
             let reason = match self.chain(name) {
                 Err(err) => Some(err),
                 Ok(chain) if chain.download().is_some() => None,
-                Ok(chain) if self.private_engine(chain.program, &chain.extra) => None,
                 Ok(chain) => available
                     .entry((chain.program, chain.extra))
                     .or_insert_with_key(|(program, extra)| search(program, extra).err())

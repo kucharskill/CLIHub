@@ -1,16 +1,16 @@
-//! Private Windows runtimes. The executable mtime is the only update clock.
-use crate::{Result, http::fetch, metadata::lock, save_atomic, update::digest};
+//! Release metadata and environment for the built-in Windows tools.
+use crate::{Result, http::fetch, metadata::lock};
 use std::{
     env, fs,
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     time::{Duration, SystemTime},
 };
 
-const WEEK: Duration = Duration::from_secs(7 * 86400);
+pub const WEEK: Duration = Duration::from_secs(7 * 86400);
 const CACHE_DAYS: u64 = 3;
-const INSTALL_ID_LEN: usize = 6;
+
 const NODE: &str = "https://nodejs.org/dist";
 const BUN_API: &str = "https://api.github.com/repos/oven-sh/bun/releases/latest";
 
@@ -26,11 +26,25 @@ pub(crate) fn root() -> PathBuf {
     temp.join(crate::exe_name())
 }
 
-struct Release {
-    version: String,
-    url: String,
-    sha: String,
-    folder: String,
+pub const NAMES: [&str; 4] = ["node", "bun", "uv", "curl"];
+pub fn source(name: &str) -> Option<&'static str> {
+    match name {
+        "node" => Some("https://nodejs.org/dist/index.json"),
+        "bun" => {
+            Some("https://github.com/oven-sh/bun/releases/latest/download/bun-windows-x64.zip")
+        }
+        "uv" => Some(
+            "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip",
+        ),
+        "curl" => Some("https://curl.se/windows/latest.cgi?p=win64-mingw.zip.txt"),
+        _ => None,
+    }
+}
+pub struct Release {
+    pub version: String,
+    pub url: String,
+    pub sha: String,
+    pub folder: String,
 }
 
 fn curl_release(line: &str) -> Result<Release> {
@@ -59,7 +73,7 @@ fn curl_release(line: &str) -> Result<Release> {
     })
 }
 
-fn latest(name: &str, work: &Path) -> Result<Release> {
+pub fn latest(name: &str, work: &Path) -> Result<Release> {
     let file = work.join("release.json");
     if name == "curl" {
         fetch(
@@ -144,7 +158,7 @@ fn latest(name: &str, work: &Path) -> Result<Release> {
     })
 }
 
-fn complete(exe: &Path, name: &str) -> bool {
+pub fn complete(exe: &Path, name: &str) -> bool {
     exe.is_file()
         && (name != "curl" || exe.with_file_name("libcurl-x64.dll").is_file())
         && (name != "uv" || exe.with_file_name("uvx.exe").is_file())
@@ -152,21 +166,6 @@ fn complete(exe: &Path, name: &str) -> bool {
             || ["npm-cli.js", "npx-cli.js"]
                 .iter()
                 .all(|s| exe.with_file_name("node_modules/npm/bin").join(s).is_file()))
-}
-
-fn active(dir: &Path, name: &str) -> Option<PathBuf> {
-    let id = fs::read_to_string(dir.join("current")).ok()?;
-    if !id.starts_with("v-") || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
-        return None;
-    }
-    let exe = dir.join(id).join(format!("{name}.exe"));
-    complete(&exe, name).then_some(exe)
-}
-
-fn due(exe: &Path) -> bool {
-    !fs::metadata(exe)
-        .and_then(|m| m.modified())
-        .is_ok_and(|t| t.elapsed().is_ok_and(|age| age < WEEK))
 }
 
 fn idle(exe: &Path) -> std::io::Result<fs::File> {
@@ -181,11 +180,11 @@ fn runtime_files(exe: &Path) -> impl Iterator<Item = PathBuf> {
         .chain((exe.file_name() == Some("uv.exe".as_ref())).then(|| exe.with_file_name("uvx.exe")))
 }
 
-fn idle_runtime(exe: &Path) -> std::io::Result<Vec<fs::File>> {
+pub fn idle_runtime(exe: &Path) -> std::io::Result<Vec<fs::File>> {
     runtime_files(exe).map(|p| idle(&p)).collect()
 }
 
-fn matches_version(exe: &Path, version: &str, cwd: &Path) -> Result<bool> {
+pub fn matches_version(exe: &Path, version: &str, cwd: &Path) -> Result<bool> {
     for path in runtime_files(exe) {
         let out = Command::new(&path)
             .arg("--version")
@@ -205,134 +204,6 @@ fn matches_version(exe: &Path, version: &str, cwd: &Path) -> Result<bool> {
         }
     }
     Ok(true)
-}
-
-fn install(
-    dir: &Path,
-    name: &str,
-    previous: Option<&Path>,
-    release: Release,
-    archive: &Path,
-    clock: bool,
-) -> Result<PathBuf> {
-    if digest(archive)? != release.sha {
-        return Err(format!("{name} archive checksum mismatch").into());
-    }
-    let stage = tempfile::Builder::new()
-        .prefix("v-")
-        .rand_bytes(INSTALL_ID_LEN)
-        .tempdir_in(dir)?;
-    let tar = PathBuf::from(env::var_os("SystemRoot").ok_or("Missing SystemRoot")?)
-        .join("System32/tar.exe");
-    let mut unpack = Command::new(tar);
-    unpack.arg("-xf").arg(archive).arg("-C").arg(stage.path());
-    if name == "curl" {
-        unpack
-            .arg("--strip-components=2")
-            .arg(format!("{}/bin/curl.exe", release.folder))
-            .arg(format!("{}/bin/libcurl-x64.dll", release.folder));
-    } else if release.folder.is_empty() {
-        unpack.args(["uv.exe", "uvx.exe"]);
-    } else {
-        unpack.arg("--strip-components=1").arg(&release.folder);
-    }
-    let status = unpack.stdin(Stdio::null()).stdout(Stdio::null()).status()?;
-    let exe = stage.path().join(format!("{name}.exe"));
-    if !status.success() || !complete(&exe, name) {
-        return Err(format!("Incomplete {name} archive").into());
-    }
-    if !matches_version(&exe, &release.version, stage.path())? {
-        return Err(format!("Unexpected {name} version").into());
-    }
-    if name == "curl" {
-        fs::write(stage.path().join("archive.sha256"), &release.sha)?;
-    }
-    // Newly switched files must not advance the clock before the set is ready.
-    if clock {
-        idle(&exe)?.set_modified(SystemTime::now() - WEEK)?;
-    }
-    // Check again after downloading. A busy installation stays selected.
-    let _idle = previous.map(idle_runtime).transpose()?;
-    save_atomic(
-        &dir.join("current"),
-        stage.path().file_name().unwrap().to_str().unwrap(),
-    )?;
-    let _ = stage.keep();
-    Ok(exe)
-}
-
-// Called under install.lock, after the old executable handle has been released.
-fn cleanup_versions(dir: &Path, name: &str, selected: &Path) {
-    if active(dir, name).as_deref() != Some(selected) {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let id = entry.file_name();
-        let Some(id) = id.to_str() else { continue };
-        let Some(suffix) = id
-            .strip_prefix("v-")
-            .or_else(|| id.strip_prefix("retired-"))
-        else {
-            continue;
-        };
-        if suffix.len() != INSTALL_ID_LEN
-            || !suffix.bytes().all(|c| c.is_ascii_alphanumeric())
-            || selected
-                .parent()
-                .and_then(Path::file_name)
-                .is_some_and(|folder| folder.eq_ignore_ascii_case(id))
-            || !entry.file_type().is_ok_and(|t| t.is_dir())
-        {
-            continue;
-        }
-        #[cfg(windows)]
-        if !entry
-            .metadata()
-            .is_ok_and(|m| std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 == 0)
-        {
-            continue;
-        }
-        // A partial deletion can leave files even after the executable is gone.
-        let retired = dir.join(format!("retired-{suffix}"));
-        if id.starts_with("v-") {
-            let exe = path.join(format!("{name}.exe"));
-            // A repaired installation may be missing one of its executables.
-            let mut recognized =
-                name == "node" && path.join("node_modules/npm/bin/npm-cli.js").is_file();
-            let busy = runtime_files(&exe).any(|p| match idle(&p) {
-                Ok(_) => {
-                    recognized = true;
-                    false
-                }
-                Err(e) => e.kind() != std::io::ErrorKind::NotFound,
-            });
-            if busy || !recognized || fs::rename(&path, &retired).is_err() {
-                continue;
-            }
-        }
-        let _ = fs::remove_dir_all(retired);
-    }
-}
-
-fn refresh(dir: &Path, name: &str, current: Option<&Path>, clock: bool) -> Result<PathBuf> {
-    fs::create_dir_all(dir)?;
-    let work = tempfile::tempdir_in(dir)?;
-    let release = latest(name, work.path())?;
-    if let Some(exe) = current
-        && (name != "curl"
-            || fs::read_to_string(exe.with_file_name("archive.sha256"))
-                .is_ok_and(|s| s == release.sha))
-        && matches_version(exe, &release.version, work.path())?
-    {
-        return Ok(exe.to_owned());
-    }
-    let archive = work.path().join("download.zip");
-    fetch(&release.url, &archive, 268435456)?;
-    install(dir, name, current, release, &archive, clock)
 }
 
 pub(crate) fn plain(meta: &fs::Metadata) -> bool {
@@ -503,12 +374,12 @@ fn cache_environment(cmd: &mut Command, cache: &Path) {
         );
 }
 
-fn cleanup_caches(cache: &Path, files: &[Option<PathBuf>]) {
+fn cleanup_caches(cache: &Path, files: &[PathBuf]) {
     if !private_dir(cache) {
         return;
     }
     crate::download::cleanup(&cache.join("downloads"));
-    for exe in files.iter().flatten() {
+    for exe in files {
         let mut cmd = Command::new(exe);
         let name = match exe.file_stem().and_then(|s| s.to_str()) {
             Some("node") => {
@@ -569,104 +440,54 @@ fn run_cleanup(mut cmd: Command, cache: &Path, directory: &str, name: &str) {
     }
 }
 
-fn prepare_at(
-    root: &Path,
-    names: &[&str],
-    mut update: impl FnMut(&Path, &str, Option<&Path>, bool) -> Result<PathBuf>,
-) -> Result<Vec<PathBuf>> {
-    let Some(clock) = names.first() else {
-        return Ok(Vec::new());
+fn maintain(dir: &Path, files: &[PathBuf]) -> Result<()> {
+    let path = dir.join("maintenance.lock");
+    let due = |m: fs::Metadata| {
+        m.modified()
+            .ok()
+            .and_then(|v| v.elapsed().ok())
+            .is_none_or(|age| age >= WEEK)
     };
-    let read = || {
-        names
-            .iter()
-            .map(|name| active(&root.join(name), name))
-            .collect::<Vec<_>>()
-    };
-    let mut files = read();
-    let complete = files.iter().all(Option::is_some);
-    if complete && !due(files[0].as_ref().unwrap()) {
-        return Ok(files.into_iter().flatten().collect());
+    if path.metadata().is_ok_and(|m| !due(m)) {
+        return Ok(());
     }
-    // Serialize the entire set using the clock runtime's existing lock.
-    let dir = root.join(clock);
-    fs::create_dir_all(&dir)?;
-    let guard = lock(&dir.join("install.lock"))?;
-    if complete && guard.try_lock().is_err() {
-        // A concurrent weekly maintenance pass can replace the selected files
-        // and prune their caches. Join readers only after the writer finishes.
-        guard.lock_shared()?;
-        return Ok(read().into_iter().flatten().collect());
-    } else if !complete {
-        guard.lock()?;
+    let guard = lock(&path)?;
+    guard.try_lock()?;
+    if !due(guard.metadata()?) {
+        return Ok(());
     }
-    files = read();
-    let weekly = files[0].as_deref().is_none_or(due);
-    // Avoid rechecking the other runtimes on every launch while one is busy.
-    if weekly
-        && files.iter().all(Option::is_some)
-        && files.iter().flatten().any(|exe| idle_runtime(exe).is_err())
-    {
-        return Ok(files.into_iter().flatten().collect());
-    }
-    let mut success = true;
-    // Switch the clock executable last. A failed or deferred check stays due.
-    for (name, file) in names.iter().zip(&mut files).rev() {
-        if let Some(exe) = file {
-            if !weekly {
-                continue;
-            }
-            if idle_runtime(exe).is_err() {
-                success = false;
-                continue;
-            }
-        }
-        let dir = root.join(name);
-        match update(&dir, name, file.as_deref(), name == clock) {
-            Ok(selected) => {
-                cleanup_versions(&dir, name, &selected);
-                *file = Some(selected);
-            }
-            Err(_) if file.is_some() => success = false,
-            Err(e) => return Err(e),
-        }
-    }
-    if weekly && success {
-        if let Some(parent) = root
-            .parent()
-            .filter(|parent| root.ends_with("runtimes") && private_dir(parent))
-        {
-            cleanup_caches(&parent.join("cache"), &files);
-            prune_logs(&parent.join("logs"));
-            prune_files(&parent.join("temp"), None, 14, true);
-        }
-        if let Ok(handle) = idle(files[0].as_ref().unwrap()) {
-            let _ = handle.set_modified(SystemTime::now());
-        }
-    }
-    Ok(files.into_iter().flatten().collect())
+    cleanup_caches(&dir.join("cache"), files);
+    prune_logs(&dir.join("logs"));
+    prune_files(&dir.join("temp"), None, 14, true);
+    guard.set_modified(SystemTime::now())?;
+    Ok(())
 }
 
-pub struct Engines(Vec<PathBuf>);
-
+pub struct Engines(pub(crate) Vec<PathBuf>);
 impl Engines {
-    pub fn prepare() -> Result<Self> {
-        Ok(Self(prepare_at(
-            &root().join("runtimes"),
-            &["node", "bun", "uv", "curl"],
-            refresh,
-        )?))
+    pub fn installed(data: &crate::Catalog) -> Self {
+        let mut files = Vec::new();
+        for name in NAMES {
+            if let Some(t) = data.tools.get(name)
+                && let Ok(path) = crate::download::executable(t)
+            {
+                files.push(path);
+            }
+        }
+        let _ = maintain(&root(), &files);
+        for t in data
+            .tools
+            .values()
+            .filter(|t| t.engine.is_none() && t.download.is_some())
+        {
+            if let Ok(path) = crate::download::executable(t)
+                && !files.iter().any(|p| p.parent() == path.parent())
+            {
+                files.push(path)
+            }
+        }
+        Self(files)
     }
-
-    pub fn file(&self, name: &str) -> Result<PathBuf> {
-        let engine = if name == "uvx" { "uv" } else { name };
-        self.0
-            .iter()
-            .find(|p| p.file_stem() == Some(engine.as_ref()))
-            .map(|p| p.with_file_name(format!("{name}.exe")))
-            .ok_or_else(|| format!("Missing private runtime {name}").into())
-    }
-
     pub fn environment(&self, cmd: &mut Command) -> Result<()> {
         let dir = root();
         let temp = dir.join("temp");
@@ -681,22 +502,25 @@ impl Engines {
             .env("UV_PYTHON_PREFERENCE", "only-managed")
             .env("UV_PYTHON_INSTALL_BIN", "false")
             .env("UV_PYTHON_NO_REGISTRY", "true");
-        if self.0.is_empty() {
-            return Ok(());
-        }
-
         let base = cmd
             .get_envs()
             .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
             .and_then(|(_, v)| v.map(|v| v.to_owned()))
             .or_else(|| env::var_os("PATH"))
             .unwrap_or_default();
-        let mut paths = self
-            .0
-            .iter()
-            .map(|p| p.parent().unwrap().to_owned())
-            .collect::<Vec<_>>();
-        paths.extend(env::split_paths(&base).map(crate::launcher::native_path));
+        let mut paths = Vec::new();
+        for file in &self.0 {
+            let parent = file.parent().unwrap().to_owned();
+            if !paths.contains(&parent) {
+                paths.push(parent);
+            }
+        }
+        let count = paths.len();
+        for dir in env::split_paths(&base).map(crate::launcher::native_path) {
+            if !paths[..count].contains(&dir) {
+                paths.push(dir);
+            }
+        }
         cmd.env("PATH", env::join_paths(paths)?);
         cache_environment(cmd, &dir.join("cache"));
         Ok(())
@@ -704,8 +528,12 @@ impl Engines {
 }
 
 pub fn active_node() -> Result<PathBuf> {
-    active(&root().join("runtimes/node"), "node")
-        .ok_or_else(|| "Missing prepared Node.js runtime".into())
+    crate::download::executable(&crate::Tool {
+        command: "node".into(),
+        engine: Some("node"),
+        download: source("node").map(String::from),
+        ..Default::default()
+    })
 }
 
 #[cfg(test)]
@@ -721,85 +549,6 @@ mod tests {
         assert!(r.url.ends_with("/dl-8.1.0_2/curl-8.1.0_2-win64-mingw.zip"));
         assert!(curl_release(&line.replace("_2", "_../")).is_err());
         assert!(curl_release(&line[..line.len() - 1]).is_err());
-    }
-    #[test]
-    fn one_clock_controls_all_runtimes_and_only_advances_on_success() -> Result<()> {
-        let tmp = tempfile::tempdir()?;
-        let root = &tmp.path().join("runtimes");
-        let cache = tmp.path().join("cache/transpiler");
-        fs::create_dir_all(&cache)?;
-        let stale = cache.join("old.pile");
-        fs::write(&stale, b"old")?;
-        idle(&stale)?.set_modified(SystemTime::now() - WEEK)?;
-        let names = ["node", "bun", "uv"];
-        let old = SystemTime::now() - WEEK - Duration::from_secs(10);
-        for name in names {
-            let dir = root.join(name);
-            let folder = dir.join("v-abc123");
-            fs::create_dir_all(&folder)?;
-            fs::write(dir.join("current"), "v-abc123")?;
-            let exe = folder.join(format!("{name}.exe"));
-            fs::write(&exe, b"test")?;
-            if name != "node" {
-                idle(&exe)?.set_modified(old)?;
-            }
-        }
-        let npm = root.join("node/v-abc123/node_modules/npm/bin");
-        fs::create_dir_all(&npm)?;
-        for bin in ["npm-cli.js", "npx-cli.js"] {
-            fs::write(npm.join(bin), b"test")?;
-        }
-        let uvx = root.join("uv/v-abc123/uvx.exe");
-        let node = root.join("node/v-abc123/node.exe");
-        let start = fs::metadata(&node)?.modified()?;
-        let broken = root.join("uv/v-old123");
-        fs::create_dir(&broken)?;
-        fs::write(broken.join("uv.exe"), b"old")?;
-        let mut calls = Vec::new();
-        prepare_at(root, &names, |_, name, current, clock| {
-            calls.push(name.to_owned());
-            assert!(current.is_none() && !clock);
-            fs::write(&uvx, b"test")?;
-            Ok(uvx.with_file_name("uv.exe"))
-        })?;
-        assert_eq!(calls, ["uv"]);
-        assert!(stale.exists());
-        assert!(!broken.exists());
-        assert_eq!(fs::metadata(&node)?.modified()?, start);
-        prepare_at(root, &names, |_, _, _, _| {
-            panic!("secondary mtime triggered update")
-        })?;
-        idle(&node)?.set_modified(old)?;
-        let before = fs::metadata(&node)?.modified()?;
-        #[cfg(windows)]
-        {
-            let _busy = fs::File::open(&uvx)?;
-            prepare_at(root, &names, |_, _, _, _| panic!("busy group"))?;
-            assert_eq!(fs::metadata(&node)?.modified()?, before);
-        }
-        for offline in [true, false] {
-            calls.clear();
-            prepare_at(root, &names, |_, name, current, clock| {
-                calls.push(name.to_owned());
-                assert_eq!(clock, name == "node");
-                if offline && name == "bun" {
-                    return Err("offline".into());
-                }
-                Ok(current.unwrap().to_owned())
-            })?;
-            calls.sort();
-            assert_eq!(calls, ["bun", "node", "uv"]);
-            assert_eq!(due(&node), offline);
-            assert_eq!(stale.exists(), offline);
-            if offline {
-                assert_eq!(fs::metadata(&node)?.modified()?, before);
-            }
-        }
-        fs::write(&stale, b"old")?;
-        idle(&stale)?.set_modified(old)?;
-        prepare_at(root, &names, |_, _, _, _| panic!("repeat update"))?;
-        assert!(stale.exists());
-        Ok(())
     }
     #[test]
     fn prune_only_old_idle_cache_files() -> Result<()> {
@@ -887,26 +636,14 @@ mod tests {
         fs::write(dir.join("current"), "v-uv1234")?;
         let uv = base.join("uv.exe");
         fs::write(&uv, b"fixture")?;
-        assert!(active(&dir, "uv").is_none());
+        assert!(!complete(&uv, "uv"));
         fs::write(base.join("uvx.exe"), b"fixture")?;
-        assert_eq!(active(&dir, "uv").as_ref(), Some(&uv));
-        idle(&uv)?.set_modified(SystemTime::now() - WEEK)?;
+        assert!(complete(&uv, "uv"));
         #[cfg(windows)]
         {
             let _busy = fs::File::open(base.join("uvx.exe"))?;
-            assert_eq!(
-                prepare_at(dir.parent().unwrap(), &["uv"], |_, _, _, _| panic!(
-                    "busy pair"
-                ))?,
-                std::slice::from_ref(&uv)
-            );
+            assert!(idle_runtime(&uv).is_err());
         }
-        assert_eq!(
-            prepare_at(dir.parent().unwrap(), &["uv"], |_, _, _, _| Err(
-                "offline".into()
-            ))?,
-            [uv]
-        );
         Ok(())
     }
     #[test]
@@ -943,86 +680,18 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn cleanup_preserves_selected_busy_and_unrelated_files() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let root = dir.path();
-        for id in [
-            "v-abc123",
-            "v-def456",
-            "v-other",
-            "v-xyz789",
-            "retired-old123",
-        ] {
-            fs::create_dir(root.join(id))?;
-            fs::write(root.join(id).join("data"), b"keep")?;
-        }
-        let selected = root.join("v-abc123/bun.exe");
-        let old = root.join("v-def456/bun.exe");
-        fs::write(&selected, b"new")?;
-        fs::write(&old, b"old")?;
-        fs::write(root.join("current"), "v-def456")?;
-        cleanup_versions(root, "bun", &selected);
-        assert!(old.exists());
-        fs::write(root.join("current"), "v-abc123")?;
-        #[cfg(windows)]
-        {
-            let _busy = fs::File::open(&old)?;
-            cleanup_versions(root, "bun", &selected);
-            assert!(old.exists());
-        }
-        cleanup_versions(root, "bun", &selected);
-        assert!(selected.exists());
-        assert!(!root.join("v-def456").exists());
-        assert!(!root.join("retired-def456").exists());
-        assert!(!root.join("retired-old123").exists());
-        assert!(root.join("v-other/data").exists());
-        assert!(root.join("v-xyz789/data").exists());
-        Ok(())
-    }
-    #[test]
-    fn only_due_idle_engines_check_and_failures_preserve_current() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let root = &dir.path().join("bun");
-        let file = root.join("v-original/bun.exe");
-        fs::create_dir_all(file.parent().unwrap())?;
-        fs::write(&file, b"original")?;
-        fs::write(root.join("current"), "v-original")?;
-        assert_eq!(
-            prepare_at(dir.path(), &["bun"], |_, _, _, _| panic!(
-                "premature update"
-            ))?,
-            std::slice::from_ref(&file)
-        );
-        let last = SystemTime::now() - WEEK - Duration::from_secs(2);
-        idle(&file)?.set_modified(last)?;
-        #[cfg(windows)]
-        {
-            let _busy = fs::File::open(&file)?;
-            assert_eq!(
-                prepare_at(dir.path(), &["bun"], |_, _, _, _| panic!("busy update"))?,
-                std::slice::from_ref(&file)
-            );
-        }
-        let mut attempted = false;
-        assert_eq!(
-            prepare_at(dir.path(), &["bun"], |_, _, _, _| {
-                attempted = true;
-                Err("offline".into())
-            })?,
-            std::slice::from_ref(&file)
-        );
-        assert!(attempted && due(&file));
-        let broken = root.join("incomplete.zip");
-        fs::write(&broken, b"truncated")?;
-        let release = Release {
-            version: "1.0.0".into(),
-            url: String::new(),
-            sha: "sha256:incorrect".into(),
-            folder: "bun-windows-x64".into(),
-        };
-        assert!(install(root, "bun", Some(&file), release, &broken, false).is_err());
-        assert_eq!(active(root, "bun").unwrap(), file);
-        assert_eq!(fs::read(file)?, b"original");
+    fn maintenance_uses_one_weekly_clock_without_installing_engines() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        maintain(root, &[])?;
+        let clock = root.join("maintenance.lock");
+        let before = clock.metadata()?.modified()?;
+        maintain(root, &[])?;
+        assert_eq!(clock.metadata()?.modified()?, before);
+        idle(&clock)?.set_modified(SystemTime::now() - WEEK)?;
+        maintain(root, &[])?;
+        assert!(clock.metadata()?.modified()?.elapsed()? < WEEK);
+        assert!(!root.join("runtimes").exists());
         Ok(())
     }
 }
