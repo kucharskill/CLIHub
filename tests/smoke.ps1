@@ -52,9 +52,12 @@ try {
     $version = $lines[0]
     Assert-Check ($version -match '^chub \S+$') 'Launcher version'
     if ($env:CHUB_VERSION) { Assert-Check ($version -eq "chub $env:CHUB_VERSION") 'Unexpected release version' }
-    foreach ($flag in '--help','--version','--skill','--skill-path') {
+    foreach ($flag in '--help','--version','--skill','--skill-path','-h','/?','--reload') {
         $errorText = & $exe $flag 2>&1
-        Assert-Check ($LASTEXITCODE -eq 1 -and "$errorText".Contains("Unknown command $flag")) 'No built-in help/version flags'
+        Assert-Check ($LASTEXITCODE -eq 1 -and "$errorText".Contains("Unknown option: $flag")) "Unknown option $flag"
+        foreach ($usage in 'NAME [ARGS...]','node --version','NAME --help','--update [NAME]','--refresh [NAME]','--agent-install PATH') {
+            Assert-Check ("$errorText".Contains("chub $usage")) "Missing usage for $usage"
+        }
     }
     Assert-Check (!$list.Contains('--skill') -and $list.Contains('AI agents')) 'Agent catalog heading'
     Assert-Check ($list.Contains('[8] chub bunx ') -and $list.Contains('[7] chub curl ')) 'Bundled aliases'

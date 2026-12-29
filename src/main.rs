@@ -236,6 +236,19 @@ fn launch() -> Result<i32> {
                     list.trim_end_matches('\n')
                 )?;
             }
+            _ if name.starts_with(['-', '/']) => {
+                return Err(format!(
+                    "Unknown option: {name}\n\n\
+                     Usage: {launcher} NAME [ARGS...]\n\
+                     Example: {launcher} node --version\n\n\
+                     {launcher}                      List available commands\n\
+                     {launcher} NAME --help          Show command-specific help\n\
+                     {launcher} --update [NAME]      Refresh one command or all commands\n\
+                     {launcher} --refresh [NAME]     Alias for --update\n\
+                     {launcher} --agent-install PATH Register an existing agent instructions file"
+                )
+                .into());
+            }
             _ => {
                 return Err(
                     format!("Unknown command {name}. Run {launcher} to list commands.").into(),
