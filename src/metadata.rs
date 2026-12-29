@@ -638,9 +638,36 @@ impl<'a> Registry<'a> {
                 _ => {}
             }
         }
-        let plan = probe::Plan::new(self.data, name, None, true).inspect_err(|err| {
-            probe::log_failure(self.data, name, t, &args, err.to_string());
+        // Only same-program probes also match their native spelling.
+        let matches = |a: &&[String]| args.iter().eq(a.iter().map(std::ffi::OsStr::new));
+        let v = t
+            .version_probe()
+            .filter(|v| v.probe.command.is_none())
+            .map(|v| v.probe.args.as_slice())
+            .filter(|a| version_request || matches(a));
+        let help = t
+            .help_probe()
+            .and_then(|(cmd, a)| cmd.is_none().then_some(a));
+        let exact = v.or_else(|| help.filter(matches));
+        let help_request = args.len() == 1 && args[0] == "--help";
+        let direct = !version_request && !help_request && exact.is_none();
+        let alternate = t
+            .dev_build
+            .as_ref()
+            .filter(|dev| direct && !dev.command.trim().is_empty())
+            .map(|dev| (dev.command.as_str(), dev.args.as_slice()));
+        let plan = probe::Plan::new(self.data, name, alternate, true).inspect_err(|err| {
+            probe::log_failure(
+                self.data,
+                name,
+                alternate.unwrap_or((&t.command, &t.args)),
+                &args,
+                err.to_string(),
+            );
         })?;
+        if alternate.is_some() {
+            return plan.run(self.data, name, &args, "command").map(|o| o.code);
+        }
         if let Some(tool) = self
             .data
             .chain(name)?
@@ -672,20 +699,10 @@ impl<'a> Registry<'a> {
             }
         }
         let entry = cache.tools.remove(name).unwrap_or_default();
-        if args.len() == 1 && args[0] == "--help" {
+        if help_request {
             return self.show_help(name, t, &entry, plan);
         }
-        // Only same-program probes also match their native spelling.
-        let matches = |a: &&[String]| args.iter().eq(a.iter().map(std::ffi::OsStr::new));
-        let v = t
-            .version_probe()
-            .filter(|v| v.probe.command.is_none())
-            .map(|v| v.probe.args.as_slice())
-            .filter(|a| version_request || matches(a));
-        let help = t
-            .help_probe()
-            .and_then(|(cmd, a)| cmd.is_none().then_some(a));
-        if let Some(exact) = v.or_else(|| help.filter(matches)) {
+        if let Some(exact) = exact {
             let output = plan.run(
                 self.data,
                 name,

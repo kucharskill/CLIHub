@@ -252,6 +252,30 @@ else console.log('run');
   cfg.tools.runner.args.push('changed');
   save();
   assert.match(isolated([]).stdout,/\] chub item \[\] Item/);
+  fs.writeFileSync('dev.cjs', 'console.log(JSON.stringify(process.argv.slice(2)));process.exitCode=17');
+  fs.writeFileSync('version','1.2');
+  cfg.tools={
+    localnode:{command:'node',args:['dev.cjs'],description:'Local runner'},
+    app:{...tool,devBuild:{command:'localnode',args:['fixed']}},
+    indirect:{command:'app',description:'Alias'}
+  };
+  save();
+  const direct=run(['app','two words','--help','a&b'],17);
+  assert.deepEqual(JSON.parse(direct.stdout),['fixed','two words','--help','a&b']);
+  assert.equal(run(['indirect','work']).stdout.trim(),'run');
+  assert.match(run(['app','--version']).stderr,/release 1\.2/);
+  assert.match(run(['app','--help']).stdout,/short help/);
+  assert.match(run(['--refresh','app']).stdout,/chub app \(1\.2\)/);
+  cfg.tools.app.devBuild={command:'missing-dev-fixture.exe'};
+  save();
+  assert.match(run(['app','work'],1).stderr,/missing-dev-fixture/);
+  assert.match(run([]).stdout,/chub app \(1\.2\)/);
+  cfg.tools.app.devBuild={};
+  save();
+  assert.equal(run(['app','work']).stdout.trim(),'run');
+  cfg.tools.app={command:'missing-production-fixture.exe',description:'No production binary',devBuild:{command:'node',args:['dev.cjs']}};
+  save();
+  assert.deepEqual(JSON.parse(run(['app'],17).stdout),[]);
   console.log('Metadata checks passed');
 }
 process.chdir(cwd);

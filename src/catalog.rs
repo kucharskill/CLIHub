@@ -5,8 +5,18 @@ use crate::{
 };
 use serde::Deserialize;
 use std::{collections::BTreeMap, env, io::IsTerminal};
+#[derive(Deserialize)]
+pub(crate) struct DevBuild {
+    #[serde(default)]
+    pub(crate) command: String,
+    #[serde(default)]
+    pub(crate) args: Vec<String>,
+}
+
 #[derive(Default, Deserialize)]
 pub(crate) struct Tool {
+    #[serde(rename = "devBuild")]
+    pub(crate) dev_build: Option<DevBuild>,
     pub(crate) command: String,
     pub(crate) download: Option<String>,
     #[serde(default)]

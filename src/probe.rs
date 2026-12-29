@@ -1,4 +1,4 @@
-use super::{Catalog, Result, Tool, log::Log};
+use super::{Catalog, Result, log::Log};
 use std::{
     io::{self, IsTerminal, Read, Write},
     process::{Child, Stdio},
@@ -109,12 +109,12 @@ fn piped() -> bool {
 pub fn log_failure(
     data: &Catalog,
     name: &str,
-    t: &Tool,
+    (program, prefix): (&str, &[String]),
     args: &[std::ffi::OsString],
     error: String,
 ) {
-    let mut cmd = std::process::Command::new(&t.command);
-    cmd.args(&t.args).args(args);
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(prefix).args(args);
     if let Some(log) = Log::start(data.logging, name, &cmd, "command", false) {
         log.finish(&Err(error.into()), false);
     }
