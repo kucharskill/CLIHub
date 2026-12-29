@@ -46,7 +46,7 @@ pub fn last_check(cmd: &Command, index: usize) -> Option<i64> {
     record.entry.is_file().then_some(record.checked)
 }
 
-fn due(modified: std::time::SystemTime) -> bool {
+pub(crate) fn due(modified: std::time::SystemTime) -> bool {
     !modified.elapsed().is_ok_and(|age| age.as_secs() < 600)
 }
 
@@ -54,7 +54,7 @@ fn read(file: &std::path::Path) -> Option<Record> {
     serde_json::from_slice(&fs::read(file).ok()?).ok()
 }
 
-fn schedule(path: &std::path::Path, key: &str, name: &str) -> Result<()> {
+pub(crate) fn schedule(path: &std::path::Path, key: &str, name: &str) -> Result<()> {
     if path
         .metadata()
         .and_then(|m| m.modified())

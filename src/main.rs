@@ -1,6 +1,7 @@
 mod agents;
 mod builtin;
 mod catalog;
+mod download;
 mod engines;
 mod http;
 mod launcher;
@@ -161,6 +162,15 @@ fn launch() -> Result<i32> {
         let target = args.next().ok_or("Missing target")?;
         let target = target.to_str().ok_or("Invalid target")?;
         let expected = args.next().ok_or("Missing runtime key")?;
+        if let Some(tool) = data.chain(target)?.download() {
+            download::prepare(
+                &registry,
+                target,
+                tool,
+                download::Mode::Check(expected.to_str().ok_or("Invalid key")?),
+            )?;
+            return Ok(0);
+        }
         let (cmd, package) = data.run(target, None)?;
         if let Some(index) = package {
             npx::check(

@@ -335,7 +335,7 @@ fn refresh(dir: &Path, name: &str, current: Option<&Path>, clock: bool) -> Resul
     install(dir, name, current, release, &archive, clock)
 }
 
-fn plain(meta: &fs::Metadata) -> bool {
+pub(crate) fn plain(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     if std::os::windows::fs::MetadataExt::file_attributes(meta) & 0x400 != 0 {
         return false;
@@ -343,7 +343,7 @@ fn plain(meta: &fs::Metadata) -> bool {
     meta.is_dir() || meta.is_file()
 }
 
-fn private_dir(path: &Path) -> bool {
+pub(crate) fn private_dir(path: &Path) -> bool {
     path.symlink_metadata()
         .is_ok_and(|m| plain(&m) && m.is_dir())
 }
@@ -426,7 +426,7 @@ fn prune_logs(root: &Path) {
 }
 
 // npm removes the entire environment. Skip it on any uncertainty about a descendant.
-fn removable_npx(dir: &Path) -> std::io::Result<bool> {
+pub(crate) fn stale_idle_tree(dir: &Path) -> std::io::Result<bool> {
     let mut pending = vec![dir.to_owned()];
     while let Some(path) = pending.pop() {
         let meta = path.symlink_metadata()?;
@@ -444,7 +444,10 @@ fn removable_npx(dir: &Path) -> std::io::Result<bool> {
             options.read(true).open(path)?;
         }
     }
-    if !dir.join("node_modules").is_dir() {
+    Ok(true)
+}
+fn removable_npx(dir: &Path) -> std::io::Result<bool> {
+    if !stale_idle_tree(dir)? || !dir.join("node_modules").is_dir() {
         return Ok(false);
     }
     let manifest: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("package.json"))?)?;
@@ -504,6 +507,7 @@ fn cleanup_caches(cache: &Path, files: &[Option<PathBuf>]) {
     if !private_dir(cache) {
         return;
     }
+    crate::download::cleanup(&cache.join("downloads"));
     for exe in files.iter().flatten() {
         let mut cmd = Command::new(exe);
         let name = match exe.file_stem().and_then(|s| s.to_str()) {

@@ -141,6 +141,9 @@ pub(crate) fn hash(data: impl AsRef<[u8]>) -> String {
 fn signature(data: &Catalog, name: &str, t: &Tool) -> String {
     let mut bytes =
         serde_json::to_vec(&(&t.command, &t.args, &t.env, &t.version, &t.help)).unwrap();
+    if let Some(url) = &t.download {
+        bytes.extend(url.as_bytes());
+    }
     if !t.search_path.is_empty() {
         bytes.extend(serde_json::to_vec(&t.search_path).unwrap());
     }
@@ -165,6 +168,9 @@ fn signature(data: &Catalog, name: &str, t: &Tool) -> String {
                             ))
                             .unwrap(),
                         );
+                        if let Some(url) = &step.download {
+                            bytes.extend(url.as_bytes());
+                        }
                         if i > 0 && !step.alias_args.is_empty() {
                             bytes.extend(serde_json::to_vec(&step.alias_args).unwrap());
                         }
@@ -346,6 +352,20 @@ impl<'a> Registry<'a> {
             .enumerate()
         {
             let _ = writeln!(std::io::stderr(), "[{}/{total}] {target}", i + 1);
+            if let Ok(chain) = self.data.chain(target)
+                && let Some(tool) = chain.download()
+            {
+                let _ = writeln!(std::io::stderr(), "  Checking download...");
+                if let Err(e) =
+                    crate::download::prepare(self, target, tool, crate::download::Mode::Force)
+                {
+                    if selection.is_some() {
+                        return Err(e);
+                    }
+                    let _ = writeln!(std::io::stderr(), "  Download failed: {e}");
+                    continue;
+                }
+            }
             let plan = self.data.run(target, None);
             if selection.is_some()
                 && let Err(e) = plan
@@ -443,6 +463,8 @@ impl<'a> Registry<'a> {
         }
         if prepared.is_some() {
             entry.prepared = prepared;
+        } else if force && let Some(tool) = self.data.chain(name)?.download() {
+            entry.prepared = crate::download::stamp(tool).map(|p| p.0);
         } else if force
             && matches!(t.command.as_str(), "npx" | "bunx")
             && let Ok((cmd, Some(i))) = self.data.run(name, None)
@@ -466,6 +488,7 @@ impl<'a> Registry<'a> {
         version: Option<&str>,
     ) -> Result<()> {
         let checked = match t.command.as_str() {
+            _ if t.download.is_some() => crate::download::stamp(t).map(|p| p.1),
             "npx" | "bunx" => {
                 let Ok((cmd, Some(index))) = self.data.run(name, None) else {
                     return Ok(());
@@ -584,6 +607,15 @@ impl<'a> Registry<'a> {
         t: &Tool,
         args: Vec<OsString>,
     ) -> Result<i32> {
+        if let Some(tool) = self.data.chain(name)?.download() {
+            let stamp = crate::download::prepare(self, name, tool, crate::download::Mode::Run)?;
+            if (t.version_probe().is_some() || t.help_probe().is_some())
+                && cache.tools.get(name).and_then(|e| e.prepared) != Some(stamp)
+            {
+                self.refresh_entry(name, false, false, Some(stamp))?;
+                cache = self.snapshot()?.0;
+            }
+        }
         let version_request = args.len() == 1 && args[0] == "--version";
         if version_request {
             match &t.version {

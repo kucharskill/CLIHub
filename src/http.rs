@@ -11,18 +11,22 @@ use ureq::{
     tls::{RootCerts, TlsConfig, TlsProvider},
 };
 
-pub(crate) fn fetch(url: &str, out: &Path, limit: u64) -> Result<()> {
+pub(crate) fn client(redirects: u32) -> Agent {
     let tls = TlsConfig::builder()
         .provider(TlsProvider::NativeTls)
         .root_certs(RootCerts::PlatformVerifier)
         .build();
-    let client = Agent::config_builder()
+    Agent::config_builder()
+        .max_redirects(redirects)
         .tls_config(tls)
         .https_only(true)
         .timeout_global(Some(Duration::from_secs(30)))
         .user_agent("CLIHub")
         .build()
-        .new_agent();
+        .new_agent()
+}
+pub(crate) fn fetch(url: &str, out: &Path, limit: u64) -> Result<()> {
+    let client = client(10);
     let mut response = client.get(url).call()?;
     if !response.status().is_success() {
         return Err("HTTPS download failed".into());

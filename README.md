@@ -42,9 +42,28 @@ Save the file and run `chub js --version`. You should see the same version as `c
 |---|---|
 | `command` | A registered name, an executable on `PATH` or an absolute path. Choose a new catalog name because built-in names are reserved. |
 | `args` | Fixed arguments to insert before the arguments you type. |
+| `download` | HTTPS URL of a trusted Windows EXE or ZIP. Set `command` to the EXE filename or its relative path inside the ZIP. |
 | `searchPath` | Extra directories to search after `PATH`, such as `["%ProgramFiles%/MyTool"]`. |
 | `env` | Environment variables for the child process. |
 | `description`, `tags`, `skill` | A short description, categories and an optional usage tip. The first tag groups commands in agent instructions. |
+
+### Download a Windows tool on first use
+
+Add an entry like this under `tools`. Replace the example URL and executable path with those of your release.
+
+```json
+"example": {
+  "download": "https://github.com/OWNER/REPO/releases/latest/download/tool-win64.zip",
+  "command": "bin/tool.exe",
+  "description": "Run the downloaded tool.",
+  "version": { "args": ["--version"] },
+  "help": ["--help"]
+}
+```
+
+Run `chub example --version`. CLI Hub keeps the ZIP contents together so the EXE can find its DLLs. For a standalone EXE, use its HTTPS URL and set `command` to its filename. Downloads are limited to 1 GiB. GitHub release assets require a matching size and SHA-256 digest from the public GitHub API. For other hosts, choose a source you trust because HTTPS alone does not verify the publisher.
+
+After 10 minutes, the next call checks the GitHub release redirect in the background. Keep the asset name stable across releases. Other HTTPS links use ETag or Last-Modified when available. If the source changes, the following call installs the new copy. A failed update keeps the working copy. Use `chub --update example` to check immediately or to download again when the server provides no change information.
 
 <details>
 <summary>Use multiple catalogs or chain commands</summary>
@@ -161,7 +180,7 @@ The package rule applies to registered `bunx PACKAGE@latest`, `bunx --bun PACKAG
 
 To use a trusted local build, set `"updatePath": "C:/build/chub.exe"` at the top level. CLI Hub checks that file on each launch. Remove the setting to resume GitHub checks.
 
-After a successful weekly runtime check, CLI Hub performs package cache maintenance, removes idle files older than 14 days from `%TEMP%\chub\temp` and removes idle logs older than 72 hours. Files can remain until the next successful cleanup. Tools manage data they store elsewhere.
+After a successful weekly runtime check, CLI Hub performs package cache maintenance, removes idle superseded downloads older than three days, removes idle files older than 14 days from `%TEMP%\chub\temp` and removes idle logs older than 72 hours. Files can remain until the next successful cleanup. Tools manage data they store elsewhere.
 
 ## Local diagnostics
 

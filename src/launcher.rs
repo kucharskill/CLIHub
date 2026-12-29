@@ -35,6 +35,11 @@ pub(crate) struct Chain<'a> {
     pub(crate) extra: Vec<String>,
 }
 
+impl<'a> Chain<'a> {
+    pub fn download(&self) -> Option<&'a Tool> {
+        self.steps.last().copied().filter(|t| t.download.is_some())
+    }
+}
 impl Catalog {
     pub fn private_engine(&self, program: &str, extra: &[String]) -> bool {
         cfg!(windows)
@@ -56,6 +61,10 @@ impl Catalog {
             }
             steps.push(t);
             extra.extend_from_slice(&t.search_path);
+            if t.download.is_some() {
+                name = &t.command;
+                break;
+            }
             if name == t.command {
                 break;
             }
@@ -83,7 +92,9 @@ impl Catalog {
             && chain.program == "node"
             && (diagnostic.is_some() || chain.steps.iter().any(|t| t.command == "npx"));
         let engines = crate::engines::Engines::prepare()?;
-        let file = if managed {
+        let file = if let Some(tool) = chain.download() {
+            crate::download::executable(tool)?
+        } else if managed {
             engines.file(chain.program)?
         } else {
             search(chain.program, &chain.extra).map_err(|reason| {
