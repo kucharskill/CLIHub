@@ -128,6 +128,60 @@ fn background(mut child: Command) -> Result<()> {
     spawned.map(|_| ()).map_err(Into::into)
 }
 
+fn usage(launcher: &str) -> String {
+    format!(
+        "Usage: {launcher} NAME [ARGS...]\n\
+         Example: {launcher} node --version\n\n\
+         {launcher}                      List available commands\n\
+         {launcher} --help               Show launcher help and configuration\n\
+         {launcher} NAME --help          Show command-specific help\n\
+         {launcher} --update [NAME]      Refresh one command or all commands\n\
+         {launcher} --refresh [NAME]     Alias for --update\n\
+         {launcher} --agent-install PATH Register an existing instructions file (e.g. AGENTS.md, CLAUDE.md, SKILL.md)"
+    )
+}
+
+fn show_help(launcher: &str) -> Result<()> {
+    writeln!(
+        output(),
+        r#"{INTRO}
+
+{}
+
+Configuration
+Edit {launcher}.json next to {launcher}.exe. Add entries under "tools".
+Keep your existing settings. Example:
+
+{{
+  "tools": {{
+    "format": {{
+      "command": "bunx",
+      "args": ["prettier@latest"],
+      "description": "Format source files.",
+      "tags": ["development"]
+    }}
+  }}
+}}
+
+Run {launcher} format --check demo.js to check formatting without writing files.
+"command" names an executable or a registered command. "args" supplies fixed
+arguments. Your arguments follow them unchanged.
+
+Local development
+To test a local build, add this field inside the "format" entry:
+
+"devBuild": {{ "command": "node", "args": ["C:/dev/prettier/bin/prettier.cjs"] }}
+
+A nonempty devBuild.command switches direct runs to the local command and
+its fixed args. The same user arguments follow, e.g. --check demo.js.
+The catalog, help, version checks, updates and calls through other aliases
+keep using the original definition. A failed local run does not fall back.
+Remove devBuild to resume normal runs."#,
+        usage(launcher)
+    )?;
+    Ok(())
+}
+
 fn launch() -> Result<i32> {
     let exe = env::current_exe()?;
     let launcher = exe_name();
@@ -137,6 +191,10 @@ fn launch() -> Result<i32> {
     let mut args = env::args_os().skip(1);
     let first = args.next().unwrap_or_default();
     let name = first.to_str().ok_or("Invalid command name")?;
+    if name == "--help" && args.len() == 0 {
+        show_help(launcher)?;
+        return Ok(0);
+    }
     let file = exe.with_extension("json");
     let input = builtin::open(&file)?;
     let date = jiff::Timestamp::try_from(input.metadata()?.modified()?)?;
@@ -237,17 +295,7 @@ fn launch() -> Result<i32> {
                 )?;
             }
             _ if name.starts_with(['-', '/']) => {
-                return Err(format!(
-                    "Unknown option: {name}\n\n\
-                     Usage: {launcher} NAME [ARGS...]\n\
-                     Example: {launcher} node --version\n\n\
-                     {launcher}                      List available commands\n\
-                     {launcher} NAME --help          Show command-specific help\n\
-                     {launcher} --update [NAME]      Refresh one command or all commands\n\
-                     {launcher} --refresh [NAME]     Alias for --update\n\
-                     {launcher} --agent-install PATH Register an existing instructions file (e.g. AGENTS.md, CLAUDE.md, SKILL.md)"
-                )
-                .into());
+                return Err(format!("Unknown option: {name}\n\n{}", usage(launcher)).into());
             }
             _ => {
                 return Err(

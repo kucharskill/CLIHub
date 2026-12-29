@@ -11,6 +11,11 @@ try {
     & "$root/install.ps1" -InstallDir $stage -Source $bin -NoPath
     $portable = Join-Path $stage bare.exe
     Copy-Item $exe $portable
+    $launcherHelp = (& $portable --help) -join "`n"
+    Assert-Check ($LASTEXITCODE -eq 0 -and $launcherHelp.Contains('bare node --version') -and $launcherHelp.Contains('bare.json') -and $launcherHelp.Contains('bare.exe')) 'Portable launcher help'
+    Assert-Check (!(Test-Path "$stage/bare.json")) 'Reading help needs no catalog'
+    $example = [regex]::Match($launcherHelp,'(?ms)^\{.*?^\}').Value | ConvertFrom-Json
+    Assert-Check ($example.tools.format.command -eq 'bunx' -and $launcherHelp.Contains('devBuild.command')) 'Configuration example and local override'
     $state = [IO.Directory]::CreateDirectory("$env:TEMP/bare").FullName
     [IO.File]::WriteAllText("$state/update.lock",[DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
     $inventory = & $portable
@@ -52,7 +57,7 @@ try {
     $version = $lines[0]
     Assert-Check ($version -match '^chub \S+$') 'Launcher version'
     if ($env:CHUB_VERSION) { Assert-Check ($version -eq "chub $env:CHUB_VERSION") 'Unexpected release version' }
-    foreach ($flag in '--help','--version','--skill','--skill-path','-h','/?','--reload') {
+    foreach ($flag in '--version','--skill','--skill-path','-h','/?','--reload') {
         $errorText = & $exe $flag 2>&1
         Assert-Check ($LASTEXITCODE -eq 1 -and "$errorText".Contains("Unknown option: $flag")) "Unknown option $flag"
         Assert-Check ("$errorText".Contains('AGENTS.md, CLAUDE.md, SKILL.md')) 'Agent instructions file examples'
