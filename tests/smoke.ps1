@@ -55,6 +55,7 @@ try {
     foreach ($flag in '--help','--version','--skill','--skill-path','-h','/?','--reload') {
         $errorText = & $exe $flag 2>&1
         Assert-Check ($LASTEXITCODE -eq 1 -and "$errorText".Contains("Unknown option: $flag")) "Unknown option $flag"
+        Assert-Check ("$errorText".Contains('AGENTS.md, CLAUDE.md, SKILL.md')) 'Agent instructions file examples'
         foreach ($usage in 'NAME [ARGS...]','node --version','NAME --help','--update [NAME]','--refresh [NAME]','--agent-install PATH') {
             Assert-Check ("$errorText".Contains("chub $usage")) "Missing usage for $usage"
         }

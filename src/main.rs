@@ -245,7 +245,7 @@ fn launch() -> Result<i32> {
                      {launcher} NAME --help          Show command-specific help\n\
                      {launcher} --update [NAME]      Refresh one command or all commands\n\
                      {launcher} --refresh [NAME]     Alias for --update\n\
-                     {launcher} --agent-install PATH Register an existing agent instructions file"
+                     {launcher} --agent-install PATH Register an existing instructions file (e.g. AGENTS.md, CLAUDE.md, SKILL.md)"
                 )
                 .into());
             }
