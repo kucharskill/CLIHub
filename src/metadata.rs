@@ -20,6 +20,14 @@ fn nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<S
 
 const DAY: i64 = 86400;
 
+fn dev_start_error(stderr: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(stderr);
+    (text.contains("Cannot find module") && text.contains("requireStack: []"))
+        || text.contains("error: Module not found \"")
+        || (text.contains("Failed to spawn:") && text.contains("program not found"))
+        || (text.contains("can't open file") && text.contains("[Errno 2]"))
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Probe {
@@ -617,6 +625,7 @@ impl<'a> Registry<'a> {
         name: &str,
         t: &Tool,
         args: Vec<OsString>,
+        disable_dev: bool,
     ) -> Result<i32> {
         let version_request = args.len() == 1 && args[0] == "--version";
         if version_request {
@@ -654,7 +663,7 @@ impl<'a> Registry<'a> {
         let alternate = t
             .dev_build
             .as_ref()
-            .filter(|dev| direct && !dev.command.trim().is_empty())
+            .filter(|dev| !disable_dev && direct && !dev.command.trim().is_empty())
             .map(|dev| (dev.command.as_str(), dev.args.as_slice()));
         let plan = probe::Plan::new(self.data, name, alternate, true).inspect_err(|err| {
             probe::log_failure(
@@ -666,7 +675,22 @@ impl<'a> Registry<'a> {
             );
         })?;
         if alternate.is_some() {
-            return plan.run(self.data, name, &args, "command").map(|o| o.code);
+            let output = plan.run(self.data, name, &args, "devBuild")?;
+            if output.code != 0 && dev_start_error(&output.stderr) {
+                let launcher = crate::exe_name();
+                let newline = if output.stderr.ends_with(b"\n") {
+                    ""
+                } else {
+                    "\n"
+                };
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "{newline}[{launcher}] This command used a local development build (devBuild).\n\
+                     Check your local configuration or retry with:\n\
+                     {launcher} --disable-dev {name} [ARGS...]"
+                );
+            }
+            return Ok(output.code);
         }
         if let Some(tool) = self
             .data

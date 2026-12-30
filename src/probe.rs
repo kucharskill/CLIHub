@@ -159,6 +159,8 @@ impl Plan {
         kind: &str,
     ) -> Result<Output> {
         self.prepared.args(args);
+        let dev = kind == "devBuild";
+        let kind = if dev { "command" } else { kind };
         let live = matches!(kind, "command" | "help" | "version");
         let save = kind != "command";
         let capture = !live || (data.logging && piped());
@@ -168,8 +170,14 @@ impl Plan {
             &self.prepared
         };
         let log = Log::start(data.logging, name, shown, kind, capture);
-        let result = if save || (capture && log.is_some()) {
-            execute(self.prepared, live, save, log.clone().filter(|_| capture))
+        let result = if dev || save || (capture && log.is_some()) {
+            execute_inner(
+                self.prepared,
+                live,
+                save,
+                log.clone().filter(|_| capture),
+                dev,
+            )
         } else {
             self.prepared
                 .status()
@@ -215,10 +223,20 @@ pub fn run(
 }
 
 pub(super) fn execute(
+    cmd: std::process::Command,
+    live: bool,
+    save: bool,
+    log: Option<Log>,
+) -> Result<Output> {
+    execute_inner(cmd, live, save, log, false)
+}
+
+fn execute_inner(
     mut cmd: std::process::Command,
     live: bool,
     save: bool,
     log: Option<Log>,
+    dev: bool,
 ) -> Result<Output> {
     if !live {
         cmd.stdin(Stdio::null());
@@ -242,7 +260,10 @@ pub(super) fn execute(
     if input.is_some() {
         cmd.stdin(Stdio::piped());
     }
-    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    if !dev || log.is_some() {
+        cmd.stdout(Stdio::piped());
+    }
+    let mut child = cmd.stderr(Stdio::piped()).spawn()?;
     if let Some(trace) = &log {
         trace.child(child.id())
     }
@@ -258,11 +279,12 @@ pub(super) fn execute(
             }
         });
     }
-    let stdout = child.stdout.take().unwrap();
+    let stdout = child.stdout.take();
     let stderr = child.stderr.take().unwrap();
     let trace = log.clone();
-    let out = std::thread::spawn(move || drain(stdout, live.then(io::stdout), trace, 1, save));
-    let err = std::thread::spawn(move || drain(stderr, live.then(io::stderr), log, 2, save));
+    let out = stdout
+        .map(|pipe| std::thread::spawn(move || drain(pipe, live.then(io::stdout), trace, 1, save)));
+    let err = std::thread::spawn(move || drain(stderr, live.then(io::stderr), log, 2, save || dev));
     let code = if live {
         child.wait()?.code().unwrap_or(1)
     } else {
@@ -277,7 +299,10 @@ pub(super) fn execute(
     };
     Ok(Output {
         code,
-        stdout: out.join().unwrap()?,
+        stdout: out
+            .map(|thread| thread.join().unwrap())
+            .transpose()?
+            .unwrap_or_default(),
         stderr: err.join().unwrap()?,
     })
 }

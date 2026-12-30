@@ -261,11 +261,34 @@ else console.log('run');
   };
   save();
   const direct=run(['app','two words','--help','a&b'],17);
+  assert.equal(direct.stderr,'');
+  assert.equal(run(['--disable-dev','app','work']).stdout.trim(),'run');
+  assert.deepEqual(JSON.parse(run(['app','--disable-dev'],17).stdout),['fixed','--disable-dev']);
+  assert.match(run(['--disable-dev'],1).stderr,/Expected --disable-dev NAME/);
   assert.deepEqual(JSON.parse(direct.stdout),['fixed','two words','--help','a&b']);
   assert.equal(run(['indirect','work']).stdout.trim(),'run');
   assert.match(run(['app','--version']).stderr,/release 1\.2/);
   assert.match(run(['app','--help']).stdout,/short help/);
   assert.match(run(['--refresh','app']).stdout,/chub app \(1\.2\)/);
+  cfg.tools.app.devBuild={command:'node',args:['absent-dev-file.cjs']};
+  save();
+  const missingScript=run(['app'],1);
+  assert.match(missingScript.stderr,/Cannot find module[\s\S]*chub --disable-dev app \[ARGS\.\.\.\]/);
+  assert.equal(missingScript.stdout,'');
+  assert.equal(run(['--disable-dev','app','work']).stdout.trim(),'run');
+  fs.writeFileSync('dev.cjs',`process.stdout.write('result');process.stderr.write(process.argv[2]);process.exitCode=Number(process.argv[3])`);
+  cfg.tools.app.devBuild={command:'node',args:['dev.cjs']};
+  save();
+  for(const message of ['error: Module not found "test.js"', 'Failed to spawn: x\nprogram not found', "can't open file 'x': [Errno 2]"]){
+    const failed=run(['app',message+'\n','9'],9);
+    assert.equal(failed.stdout,'result');
+    assert.ok(failed.stderr.startsWith(message+'\n[chub]'));
+    assert.equal(run(['app',message,'0']).stderr,message);
+  }
+  for(const message of ['delivery failed', 'Cannot find module x\nRequire stack:\n- app.js']){
+    assert.equal(run(['app',message,'9'],9).stderr,message);
+  }
+  fs.writeFileSync('dev.cjs', 'console.log(JSON.stringify(process.argv.slice(2)));process.exitCode=17');
   cfg.tools.app.devBuild={command:'missing-dev-fixture.exe'};
   save();
   assert.match(run(['app','work'],1).stderr,/missing-dev-fixture/);

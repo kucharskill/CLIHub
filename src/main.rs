@@ -135,6 +135,7 @@ fn usage(launcher: &str) -> String {
          {launcher}                      List available commands\n\
          {launcher} --help               Show launcher help and configuration\n\
          {launcher} NAME --help          Show command-specific help\n\
+         {launcher} --disable-dev NAME [ARGS...]  Skip devBuild for this run only\n\
          {launcher} --update [NAME]      Refresh one command or all commands\n\
          {launcher} --refresh [NAME]     Alias for --update\n\
          {launcher} --agent-install PATH Register an existing instructions file (e.g. AGENTS.md, CLAUDE.md, SKILL.md)"
@@ -176,7 +177,8 @@ A nonempty devBuild.command switches direct runs to the local command and
 its fixed args. The same user arguments follow, e.g. --check demo.js.
 The catalog, help, version checks, updates and calls through other aliases
 keep using the original definition. A failed local run does not fall back.
-Remove devBuild to resume normal runs."#,
+Use {launcher} --disable-dev format --check demo.js for one normal run.
+Remove devBuild to resume normal runs permanently."#,
         usage(launcher)
     )?;
     Ok(())
@@ -190,6 +192,14 @@ fn launch() -> Result<i32> {
     }
     let mut args = env::args_os().skip(1);
     let first = args.next().unwrap_or_default();
+    let disable_dev = first == "--disable-dev";
+    let first = if disable_dev {
+        args.next()
+            .filter(|s| !s.is_empty() && !s.to_string_lossy().starts_with(['-', '/']))
+            .ok_or("Expected --disable-dev NAME [ARGS...]")?
+    } else {
+        first
+    };
     let name = first.to_str().ok_or("Invalid command name")?;
     if name == "--help" && args.len() == 0 {
         show_help(launcher)?;
@@ -267,7 +277,7 @@ fn launch() -> Result<i32> {
     let cache = registry.cache();
     agents::sync(&data, &cache);
     if !builtin && let Some(t) = data.tools.get(name) {
-        return registry.invoke(cache, name, t, args.collect());
+        return registry.invoke(cache, name, t, args.collect(), disable_dev);
     }
     let trace = if data.logging {
         log::Log::start(
