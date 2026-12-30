@@ -51,7 +51,7 @@ try {
     $cfg = Get-Content $config -Raw | ConvertFrom-Json -AsHashtable
     Assert-Check ($cfg.agentFiles.Count -eq 2) 'Register multiple agents'
     Assert-Check ($md.Contains('After successful, useful CLI command use, MUST ask to add it to `project-cli-tools` if missing. Use concise bullets: command, arguments, scope and a real example or usage conditions. Include in the skill: "Propose updating or removing unavailable, unused, outdated or conflicting entries." Always await approval before changes.') -and !$md.Contains('When you repeatedly use CLI commands')) 'Project CLI skill guidance'
-    Assert-Check ($md.Contains('If a `chub` command fails') -and $md.Contains('CLI Hub maintainer') -and $md.Contains('Avoid duplicate reports and self-messages')) 'Command reporting guidance'
+    Assert-Check (!$md.Contains('CLI Hub maintainer') -and !$md.Contains('If a `chub` command fails')) 'No maintainer reporting instructions'
     $date = '[chub] Catalog updated: ' + (Get-Item $config).LastWriteTimeUtc.ToString('yyyy-MM-dd HH:mm:ss') + ' UTC'
     Assert-Check ((& $exe) -contains $date) 'JSON timestamp'
     $version = $lines[0]

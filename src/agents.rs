@@ -23,9 +23,6 @@ fn section(data: &Catalog, cache: &Cache) -> String {
         text.push_str(&format!("### {group}\n{}\n", entries.join("\n")));
     }
     text.push_str("\nAfter successful, useful CLI command use, MUST ask to add it to `project-cli-tools` if missing. Use concise bullets: command, arguments, scope and a real example or usage conditions. Include in the skill: \"Propose updating or removing unavailable, unused, outdated or conflicting entries.\" Always await approval before changes.\n");
-    text.push_str(&format!(
-        "\nIf a `{exe}` command fails or you need a new command, check for an assigned CLI Hub maintainer. If assigned, send them a brief asynchronous report with the source chat ID, command name and error or use case. Omit secrets and sensitive data. Avoid duplicate reports and self-messages. If messaging is unavailable, tell the user. Continue without waiting for a reply.\n"
-    ));
     text.push_str(END);
     text
 }
