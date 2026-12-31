@@ -184,6 +184,10 @@ fn node_failures(lines: std::str::Lines<'_>) -> Option<String> {
 
 fn read(path: &Path, name: &str) -> Option<Call> {
     let raw = fs::read_to_string(path).ok()?;
+    parse_call(&raw, name)
+}
+
+fn parse_call(raw: &str, name: &str) -> Option<Call> {
     let mut lines = raw.lines();
     let start: Value = serde_json::from_str(lines.next()?).ok()?;
     if start["event"] != "start"
@@ -227,7 +231,7 @@ fn read(path: &Path, name: &str) -> Option<Call> {
                 }
             }
             let summary = match name {
-                "node" if diagnostic.trim().is_empty() => node_failures(lines),
+                "node" | "npm" if diagnostic.trim().is_empty() => node_failures(lines),
                 "bun" | "analyzeHeadless" => ghidra_path_error(&diagnostic, lines),
                 _ => None,
             };
@@ -333,6 +337,27 @@ mod tests {
             super::ghidra_path_error(warnings, report.replace("not permitted", "allowed").lines())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn npm_test_summary_only_fills_empty_stderr() {
+        let start = serde_json::json!({
+            "event":"start", "source":crate::exe_name(), "tool":"npm", "kind":"command",
+            "commandLine":"chub npm test", "time":"2026-12-30T12:00:00Z"
+        });
+        let errors = |stderr: &str, stdout: &str| {
+            let out = serde_json::json!({"event":"stdout","text":stdout});
+            let err = serde_json::json!({"event":"stderr","text":stderr});
+            let raw = format!("{start}\n{out}\n{err}\n{{\"event\":\"exit\",\"code\":1}}");
+            super::parse_call(&raw, "npm").unwrap().errors
+        };
+        let report = "> npm test\nnot ok 1 - private name\n# fail 1\n";
+        assert_eq!(errors("", report), ["Node test failures: 1 (see stdout)"]);
+        assert_eq!(
+            errors("Error: missing script", report),
+            ["Error: missing script"]
+        );
+        assert!(errors("", "private output\n# fail 1").is_empty());
     }
 
     #[test]
