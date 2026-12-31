@@ -40,7 +40,7 @@ try {
     & $exe --agent-install $path
     Assert-Check ($LASTEXITCODE -eq 0) 'Register agent'
     $md = Get-Content $path -Raw
-    Assert-Check ($md.StartsWith($prefix) -and $md.Contains('### test') -and $md.Contains('- `probe` - Test') -and $md.Contains('MUST ask to add it') -and $md.Contains('Use chub only if the project has no Node.js environment of its own.') -and !$md.Contains('private-value')) 'Agent catalog'
+    Assert-Check ($md.StartsWith($prefix) -and $md.Contains('### test') -and $md.Contains('- `probe` - Test') -and $md.Contains('Use chub only if the project has no Node.js environment of its own.') -and !$md.Contains('private-value')) 'Agent catalog'
     Assert-Check ([IO.File]::ReadAllBytes($path)[0] -eq 239 -and $md -notmatch '(?<!\r)\n') 'Keep BOM and CRLF'
     $configHash = (Get-FileHash $config).Hash
     & $exe --agent-install $path
@@ -50,7 +50,7 @@ try {
     & $exe --agent-install $second
     $cfg = Get-Content $config -Raw | ConvertFrom-Json -AsHashtable
     Assert-Check ($cfg.agentFiles.Count -eq 2) 'Register multiple agents'
-    Assert-Check ($md.Contains('After successful, useful CLI command use, MUST ask to add it to `project-cli-tools` if missing. Use concise bullets: command, arguments, scope and a real example or usage conditions. Include in the skill: "Propose updating or removing unavailable, unused, outdated or conflicting entries." Always await approval before changes.') -and !$md.Contains('When you repeatedly use CLI commands')) 'Project CLI skill guidance'
+    Assert-Check (!$md.Contains('project-cli-tools') -and !$md.Contains('After successful, useful CLI') -and !$md.Contains('When you repeatedly use CLI commands')) 'No project registry instructions'
     Assert-Check (!$md.Contains('CLI Hub maintainer') -and !$md.Contains('If a `chub` command fails')) 'No maintainer reporting instructions'
     $date = '[chub] Catalog updated: ' + (Get-Item $config).LastWriteTimeUtc.ToString('yyyy-MM-dd HH:mm:ss') + ' UTC'
     Assert-Check ((& $exe) -contains $date) 'JSON timestamp'

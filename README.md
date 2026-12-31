@@ -150,7 +150,7 @@ Network speed and existing package caches affect the first call. These measureme
 - Run `chub NAME --help` for help, usage tips and recent examples if [logging](#local-diagnostics) is enabled.
 - Run `chub --agent-install "C:\path\to\AGENTS.md"` to add command names and descriptions grouped by category to an existing UTF-8 instructions file. This replaces `--skill` and `--skill-path`. Remove any previously installed CLI Hub skill after checking the new section.
 - Each launch checks the registered files and updates only the block between `<!-- CLIHUB_START -->` and `<!-- CLIHUB_END -->` when needed. Missing files and ambiguous markers are skipped. To stop syncing, remove the path from `agentFiles` in `chub.json` before deleting the block.
-- The instructions ask agents to get your approval before recording repeated commands in a project skill. Review command names, descriptions and categories before sharing an instructions file.
+- Review command names, descriptions and categories before sharing an instructions file.
 
 <details>
 <summary>Customize a command's version, help and tips</summary>

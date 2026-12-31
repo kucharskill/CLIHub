@@ -22,7 +22,6 @@ fn section(data: &Catalog, cache: &Cache) -> String {
     for (group, entries) in groups {
         text.push_str(&format!("### {group}\n{}\n", entries.join("\n")));
     }
-    text.push_str("\nAfter successful, useful CLI command use, MUST ask to add it to `project-cli-tools` if missing. Use concise bullets: command, arguments, scope and a real example or usage conditions. Include in the skill: \"Propose updating or removing unavailable, unused, outdated or conflicting entries.\" Always await approval before changes.\n");
     text.push_str(END);
     text
 }
